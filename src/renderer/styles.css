@@ -126,6 +126,122 @@ body {
   color: #ffffff;
 }
 
+.tb-action {
+  font-size: 15px;
+  width: 38px;
+}
+
+.tb-action:hover {
+  color: var(--accent);
+}
+
+.titlebar-separator {
+  width: 1px;
+  height: 18px;
+  background: rgba(255,255,255,0.1);
+  margin: 0 2px;
+  align-self: center;
+}
+
+/* ============================================================
+   LIGHT THEME
+   ============================================================ */
+:root.light {
+  --accent: #8839ef;
+  --accent-dim: #ea76cb;
+  --accent-bg: #8839ef1a;
+  --sidebar-bg: #dce0e8;
+  --sidebar-hover: #e6e9ef;
+  --sidebar-active: #ccd0da;
+  --sidebar-text: #4c4f69;
+  --sidebar-muted: #8c8fa1;
+  --main-bg: #eff1f5;
+  --card-bg: #e6e9ef;
+  --text-primary: #4c4f69;
+  --text-secondary: #6c6f85;
+  --text-muted: #8c8fa1;
+  --border: #ccd0da;
+  --positive: #40a02b;
+  --positive-bg: #40a02b1a;
+  --negative: #d20f39;
+  --negative-bg: #d20f391a;
+  --neutral: #7c7f93;
+  --neutral-bg: #ccd0da;
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.1);
+  --shadow-md: 0 2px 8px rgba(0,0,0,0.12);
+  --shadow-lg: 0 4px 16px rgba(0,0,0,0.15);
+}
+
+:root.light .titlebar {
+  background: #ccd0da;
+  border-bottom-color: rgba(0,0,0,0.06);
+}
+
+:root.light .tb-btn {
+  color: #6c6f85;
+}
+
+:root.light .tb-btn:hover {
+  background: rgba(0,0,0,0.07);
+  color: #4c4f69;
+}
+
+:root.light .tb-close:hover {
+  background: #d20f39;
+  color: #fff;
+}
+
+/* ============================================================
+   SHORTCUTS MODAL
+   ============================================================ */
+.shortcuts-modal {
+  width: 420px;
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+  align-items: center;
+}
+
+.shortcut-keys {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--neutral-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  min-width: 24px;
+}
+
+.shortcut-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.shortcuts-section-title {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin-top: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
 /* Row containing sidebar + main content */
 .app-body {
   display: flex;
@@ -916,6 +1032,72 @@ td.amount-neutral {
 .toast.success { border-left: 3px solid #34d399; }
 .toast.error { border-left: 3px solid var(--negative); }
 
+.toast.has-action {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 10px 20px;
+  max-width: 380px;
+}
+
+.toast-msg { flex: 1; }
+
+.toast-action-btn {
+  background: none;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.toast-action-btn:hover { background: rgba(203,166,247,0.15); }
+
+/* ============================================================
+   PAGINATION
+   ============================================================ */
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--main-bg);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pagination-info { font-size: 12px; color: var(--text-muted); }
+
+.pagination-controls { display: flex; align-items: center; gap: 10px; }
+
+.pagination-page { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+
+.pagination-btn {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+  white-space: nowrap;
+}
+
+.pagination-btn:hover:not(:disabled) {
+  background: var(--sidebar-active);
+  color: var(--text-primary);
+}
+
+.pagination-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
 /* ============================================================
    MISC UTILITIES
    ============================================================ */
@@ -1263,3 +1445,97 @@ td.amount-neutral {
 }
 
 .new-cat-add:hover { background: #b4a0e8; }
+
+/* ============================================================
+   MODAL FOOTER
+   ============================================================ */
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+/* ============================================================
+   BUDGET ALERTS
+   ============================================================ */
+.budget-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.budget-card {
+  background: var(--card-bg);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+}
+
+.budget-card.budget-exceeded {
+  border-color: var(--negative);
+  background: rgba(243,139,168,0.05);
+}
+
+.budget-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.budget-cat-name {
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.budget-warning-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--negative);
+  background: rgba(243,139,168,0.15);
+  padding: 2px 7px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+
+.budget-bar-track {
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.budget-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}
+
+.budget-bar-fill.exceeded {
+  background: var(--negative);
+}
+
+.budget-amounts {
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+}
+
+.budget-limit-row {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+}

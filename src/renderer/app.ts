@@ -1,103 +1,25 @@
 /**
- * app.ts — Renderer process (browser context).
- * Compiled to dist/renderer/app.js and loaded by index.html.
+ * app.ts — Renderer process entry point.
+ * Imports shared modules and wires everything together.
  */
 
-// ---------------------------------------------------------------------------
-// Types (mirrored from parser.ts — no imports in renderer)
-// ---------------------------------------------------------------------------
+import type {
+  Period, Saldo, Category, CategoryTotals, MovementType, Movement,
+  DebitPurchase, CreditConsumo, CreditCard, ParsedStatement,
+  CustomCategory, RecurringItem, ToastAction, ElectronAPI,
+} from './types.js';
 
-interface Period {
-  desde: string | null;
-  hasta: string | null;
-  label: string;
-}
+import {
+  formatCurrency, formatCurrencyShort, movementTypeLabel,
+  escHtml, parseDateSortKey as _parseDateSortKey,
+} from './formatting.js';
 
-interface Saldo {
-  initial: number;
-  final: number;
-}
+// local alias so existing code continues to work without changes
+const parseDateSortKey = _parseDateSortKey;
 
-interface Category {
-  nombre: string;
-  porcentaje: number;
-  monto: number;
-}
-
-interface CategoryTotals {
-  total: number;
-  categories: Category[];
-}
-
-type MovementType =
-  | 'saldo_inicial' | 'compra_debito' | 'compra_exterior'
-  | 'ingreso_transferencia' | 'egreso_transferencia' | 'ingreso_sueldo'
-  | 'debito_automatico' | 'pago_tarjeta' | 'impuesto'
-  | 'interes' | 'extraccion' | 'otro';
-
-interface Movement {
-  fecha: string;
-  comprobante: string;
-  descripcion: string;
-  importe: number;
-  saldo: number;
-  tipo: MovementType;
-  customCategory: string | null;
-}
-
-interface DebitPurchase {
-  fecha: string;
-  comprobante: string;
-  establecimiento: string;
-  importe: number;
-}
-
-interface CreditConsumo {
-  fecha: string;
-  comprobante: string;
-  descripcion: string;
-  cuota: string;
-  importe_pesos: number | null;
-  importe_dolares: number | null;
-}
-
-interface CreditCard {
-  titular: string;
-  tarjetaTerminaEn: string;
-  tipo: string;
-  montoPagar: number | null;
-  vencimiento: string | null;
-  consumos: CreditConsumo[];
-}
-
-interface ParsedStatement {
-  period: Period;
-  saldo: Saldo;
-  categoryTotals: CategoryTotals;
-  movements: Movement[];
-  debitPurchases: DebitPurchase[];
-  creditCards: CreditCard[];
-}
-
-interface CustomCategory {
-  id: string;
-  name: string;
-  color: string;
-  patterns: string[];
-}
-
-// Electron API exposed via preload
-interface ElectronAPI {
-  openPdfDialog(): Promise<string[] | null>;
-  parsePdf(filePath: string): Promise<{ success: boolean; data?: ParsedStatement; error?: string }>;
-  saveStatements(data: ParsedStatement[]): Promise<{ success: boolean; error?: string }>;
-  loadStatements(): Promise<ParsedStatement[]>;
-  loadCategories(): Promise<CustomCategory[]>;
-  saveCategories(data: CustomCategory[]): Promise<{ success: boolean }>;
-  windowMinimize(): Promise<void>;
-  windowMaximize(): Promise<void>;
-  windowClose(): Promise<void>;
-}
+import {
+  showLoading, showToast, showConfirmModal, showErrorModal,
+} from './ui-helpers.js';
 
 const api = (): ElectronAPI => (window as unknown as { electronAPI: ElectronAPI }).electronAPI;
 
@@ -112,6 +34,11 @@ let currentIdx = -1;
 let activeTab = 'dashboard';
 const chartInstances: Record<string, any> = {};
 let categories: CustomCategory[] = [];
+let pendingDeletedCategory: { cat: CustomCategory; idx: number; timer: ReturnType<typeof setTimeout> } | null = null;
+let movCurrentPage = 1;
+const MOV_PAGE_SIZE = 50;
+let buscarCurrentPage = 1;
+const BUSCAR_PAGE_SIZE = 50;
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -142,6 +69,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('tbMaximize')!.addEventListener('click', () => api().windowMaximize());
   document.getElementById('tbClose')!.addEventListener('click', () => api().windowClose());
 
+  // Theme toggle
+  const savedTheme = localStorage.getItem('theme') ?? 'dark';
+  if (savedTheme === 'light') document.documentElement.classList.add('light');
+  document.getElementById('tbTheme')!.addEventListener('click', () => {
+    const isLight = document.documentElement.classList.toggle('light');
+    localStorage.setItem('theme', isLight ? 'light' : 'dark');
+  });
+
+  // Shortcuts modal
+  document.getElementById('tbShortcuts')!.addEventListener('click', showShortcutsModal);
+
   document.getElementById('tabNav')!.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('.tab-btn') as HTMLButtonElement | null;
     if (!btn) return;
@@ -154,7 +92,85 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     switchTab(tab);
   });
+
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    const tag = (document.activeElement as HTMLElement)?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+    if (e.key === 'Escape') {
+      const overlay = document.querySelector('.modal-overlay');
+      if (overlay) {
+        (overlay.querySelector('#confirmModalClose') as HTMLElement | null)?.dispatchEvent(new MouseEvent('click'));
+        (overlay.querySelector('#errModalClose') as HTMLElement | null)?.dispatchEvent(new MouseEvent('click'));
+      }
+      return;
+    }
+
+    if (isTyping) return;
+
+    if (e.ctrlKey && e.key === 'o') {
+      e.preventDefault();
+      loadPdf();
+      return;
+    }
+
+    if (e.ctrlKey && e.key === 'f') {
+      e.preventDefault();
+      switchTab('buscar');
+      requestAnimationFrame(() => {
+        (document.getElementById('buscarDesc') as HTMLInputElement | null)?.focus();
+      });
+    }
+  });
 });
+
+// ---------------------------------------------------------------------------
+// Shortcuts modal
+// ---------------------------------------------------------------------------
+
+function showShortcutsModal(): void {
+  const existing = document.querySelector('.modal-overlay');
+  if (existing) return;
+
+  const shortcuts = [
+    { section: 'Navegación' },
+    { keys: ['Ctrl', 'O'], desc: 'Agregar PDF' },
+    { keys: ['Ctrl', 'F'], desc: 'Buscar movimientos' },
+    { keys: ['Esc'], desc: 'Cerrar modal / diálogo' },
+    { section: 'Ventana' },
+    { keys: ['Alt', 'F4'], desc: 'Cerrar aplicación' },
+  ];
+
+  const rows = shortcuts.map(s => {
+    if ('section' in s) {
+      return `<div class="shortcuts-section-title">${s.section}</div>`;
+    }
+    const keys = s.keys.map((k: string) => `<span class="kbd">${k}</span>`).join('');
+    return `
+      <div class="shortcut-keys">${keys}</div>
+      <div class="shortcut-desc">${s.desc}</div>
+    `;
+  }).join('');
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal shortcuts-modal">
+      <div class="modal-header">
+        <h2>Atajos de teclado</h2>
+        <button class="modal-close" id="shortcutsClose">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcuts-grid">${rows}</div>
+      </div>
+    </div>
+  `;
+
+  const close = () => overlay.remove();
+  overlay.querySelector('#shortcutsClose')!.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  document.body.appendChild(overlay);
+}
 
 // ---------------------------------------------------------------------------
 // Category logic
@@ -211,8 +227,43 @@ async function loadPdf(): Promise<void> {
       const stmt = result.data;
       stmt.movements = applyCategories(stmt.movements, categories);
 
+      // Validación crítica: PDF no reconocido por el parser
+      if (!stmt.period.label || stmt.period.label.trim() === '') {
+        errors++;
+        showLoading(false);
+        await showErrorModal('PDF no reconocido', `
+          <p style="margin-bottom:12px">No se pudo extraer el período del archivo:</p>
+          <code style="font-size:12px;color:var(--text-muted);word-break:break-all">${escHtml(filePath)}</code>
+          <ul style="margin-top:14px;padding-left:18px">
+            <li>Verificá que sea un resumen de cuenta de <strong>Santander Argentina</strong></li>
+            <li>El PDF no debe estar protegido con contraseña</li>
+            <li>Si el archivo está corrupto, descargalo nuevamente desde el homebanking</li>
+            <li>No se soportan resúmenes de tarjeta de crédito por separado</li>
+          </ul>
+        `);
+        showLoading(true);
+        continue;
+      }
+      // Advertencia: sin movimientos (puede ser válido para un mes sin actividad)
+      if (stmt.movements.length === 0) {
+        showToast(`${stmt.period.label}: sin movimientos detectados`, 'error');
+      }
+      // Advertencia: saldos en cero
+      if (stmt.saldo.final === 0 && stmt.saldo.initial === 0) {
+        showToast(`${stmt.period.label}: saldos en cero, puede haber error de lectura`, 'error');
+      }
+
       const exists = statements.findIndex(s => s.period.label === stmt.period.label);
       if (exists >= 0) {
+        showLoading(false);
+        const confirmed = await showConfirmModal(
+          'Resumen duplicado',
+          `Ya existe el resumen de <strong>${escHtml(stmt.period.label)}</strong>.<br>¿Querés reemplazarlo?`,
+          'Reemplazar',
+          'Cancelar'
+        );
+        showLoading(true);
+        if (!confirmed) continue;
         statements[exists] = stmt;
       } else {
         statements.push(stmt);
@@ -249,16 +300,6 @@ function comparePeriods(a: Period, b: Period): number {
   const dateA = a.hasta ?? a.desde ?? '';
   const dateB = b.hasta ?? b.desde ?? '';
   return parseDateSortKey(dateA) - parseDateSortKey(dateB);
-}
-
-function parseDateSortKey(dateStr: string): number {
-  if (!dateStr) return 0;
-  const parts = dateStr.split('/');
-  if (parts.length < 3) return 0;
-  const year = parseInt(parts[2].length === 2 ? '20' + parts[2] : parts[2]);
-  const month = parseInt(parts[1]);
-  const day = parseInt(parts[0]);
-  return year * 10000 + month * 100 + day;
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +509,8 @@ function renderDashboard(stmt: ParsedStatement): void {
       </div>
     </div>
 
+    <div id="budgetSection"></div>
+
     ${stmt.creditCards.length > 0 ? `
     <div class="section-header">
       <span class="section-title">Tarjetas de crédito</span>
@@ -491,6 +534,40 @@ function renderDashboard(stmt: ParsedStatement): void {
   `;
 
   document.getElementById('tabContent')!.innerHTML = html;
+
+  // Budget section
+  const budgetCats = categories.filter(c => c.budgetLimit != null && c.budgetLimit > 0);
+  if (budgetCats.length > 0) {
+    const catSpending = getCategorySpending(stmt);
+    const budgetCards = budgetCats.map(cat => {
+      const spent = catSpending.get(cat.id) ?? 0;
+      const limit = cat.budgetLimit!;
+      const pct = Math.min((spent / limit) * 100, 100).toFixed(1);
+      const exceeded = spent > limit;
+      return `
+        <div class="budget-card${exceeded ? ' budget-exceeded' : ''}">
+          <div class="budget-card-header">
+            <span class="cat-color-swatch" style="background:${cat.color}"></span>
+            <span class="budget-cat-name">${escHtml(cat.name)}</span>
+            ${exceeded ? '<span class="budget-warning-badge">⚠ Excedido</span>' : ''}
+          </div>
+          <div class="budget-bar-track">
+            <div class="budget-bar-fill${exceeded ? ' exceeded' : ''}" style="width:${pct}%"></div>
+          </div>
+          <div class="budget-amounts">
+            <span class="${exceeded ? 'amount-negative' : ''}">${formatCurrency(spent)}</span>
+            <span style="color:var(--text-muted)">/ ${formatCurrency(limit)}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+    document.getElementById('budgetSection')!.innerHTML = `
+      <div class="section-header">
+        <span class="section-title">Presupuesto mensual</span>
+      </div>
+      <div class="budget-grid">${budgetCards}</div>
+    `;
+  }
 
   if (stmt.categoryTotals.categories.length > 0) {
     const ctx = (document.getElementById('chartDonut') as HTMLCanvasElement).getContext('2d')!;
@@ -557,6 +634,55 @@ function buildDailySpending(movements: Movement[]): { labels: string[]; values: 
   return { labels: sorted.map(([k]) => k), values: sorted.map(([, v]) => v) };
 }
 
+function getCategorySpending(stmt: ParsedStatement): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const m of stmt.movements) {
+    if (m.importe >= 0 || m.tipo === 'saldo_inicial' || !m.customCategory) continue;
+    result.set(m.customCategory, (result.get(m.customCategory) ?? 0) + Math.abs(m.importe));
+  }
+  return result;
+}
+
+function normalizeDescription(desc: string): string {
+  return desc
+    .toLowerCase()
+    .replace(/\d+/g, '')
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function detectRecurring(stmts: ParsedStatement[]): RecurringItem[] {
+  const groups = new Map<string, {
+    periods: Set<string>;
+    occurrences: { desc: string; importe: number; fecha: string; period: string }[];
+  }>();
+
+  for (const stmt of stmts) {
+    for (const m of stmt.movements) {
+      if (m.tipo === 'saldo_inicial' || m.importe >= 0) continue;
+      const key = normalizeDescription(m.descripcion);
+      if (key.length < 3) continue;
+      if (!groups.has(key)) groups.set(key, { periods: new Set(), occurrences: [] });
+      const g = groups.get(key)!;
+      g.periods.add(stmt.period.label);
+      g.occurrences.push({ desc: m.descripcion, importe: Math.abs(m.importe), fecha: m.fecha, period: stmt.period.label });
+    }
+  }
+
+  const results: RecurringItem[] = [];
+  for (const [, g] of groups) {
+    if (g.periods.size < 2) continue;
+    const importePromedio = g.occurrences.reduce((s, o) => s + o.importe, 0) / g.occurrences.length;
+    const descFreq = new Map<string, number>();
+    g.occurrences.forEach(o => descFreq.set(o.desc, (descFreq.get(o.desc) ?? 0) + 1));
+    const topDesc = [...descFreq.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const latest = [...g.occurrences].sort((a, b) => parseDateSortKey(b.fecha) - parseDateSortKey(a.fecha))[0];
+    results.push({ descripcion: topDesc, mesesCount: g.periods.size, importePromedio, ultimaFecha: latest.fecha, ultimoPeriodo: latest.period });
+  }
+  return results.sort((a, b) => b.mesesCount - a.mesesCount || b.importePromedio - a.importePromedio);
+}
+
 // ---------------------------------------------------------------------------
 // Movimientos
 // ---------------------------------------------------------------------------
@@ -593,22 +719,25 @@ function renderMovimientos(stmt: ParsedStatement): void {
   `;
 
   document.getElementById('tabContent')!.innerHTML = html;
-  renderMovimientosTable(stmt.movements, '', '');
+  movCurrentPage = 1;
+  renderMovimientosTable(stmt.movements, '', '', 1);
 
   document.getElementById('movSearch')!.addEventListener('input', (e) => {
     const search = (e.target as HTMLInputElement).value;
     const filter = (document.getElementById('movFilter') as HTMLSelectElement).value;
-    renderMovimientosTable(stmt.movements, search, filter);
+    movCurrentPage = 1;
+    renderMovimientosTable(stmt.movements, search, filter, 1);
   });
 
   document.getElementById('movFilter')!.addEventListener('change', (e) => {
     const filter = (e.target as HTMLSelectElement).value;
     const search = (document.getElementById('movSearch') as HTMLInputElement).value;
-    renderMovimientosTable(stmt.movements, search, filter);
+    movCurrentPage = 1;
+    renderMovimientosTable(stmt.movements, search, filter, 1);
   });
 }
 
-function renderMovimientosTable(movements: Movement[], search: string, filter: string): void {
+function renderMovimientosTable(movements: Movement[], search: string, filter: string, page: number = movCurrentPage): void {
   const lower = search.toLowerCase();
   const filtered = movements.filter(m => {
     if (filter) {
@@ -622,12 +751,20 @@ function renderMovimientosTable(movements: Movement[], search: string, filter: s
     return true;
   });
 
-  if (filtered.length === 0) {
-    document.getElementById('movTable')!.innerHTML = '<div class="no-data">No hay movimientos que coincidan con los filtros.</div>';
+  const total = filtered.length;
+  const container = document.getElementById('movTable')!;
+
+  if (total === 0) {
+    container.innerHTML = '<div class="no-data">No hay movimientos que coincidan con los filtros.</div>';
     return;
   }
 
-  const rows = filtered.map(m => `
+  const totalPages = Math.max(1, Math.ceil(total / MOV_PAGE_SIZE));
+  movCurrentPage = Math.max(1, Math.min(page, totalPages));
+  const start = (movCurrentPage - 1) * MOV_PAGE_SIZE;
+  const pageRows = filtered.slice(start, start + MOV_PAGE_SIZE);
+
+  const rows = pageRows.map(m => `
     <tr>
       <td class="mono">${escHtml(m.fecha)}</td>
       <td>${escHtml(m.descripcion)}</td>
@@ -637,7 +774,16 @@ function renderMovimientosTable(movements: Movement[], search: string, filter: s
     </tr>
   `).join('');
 
-  document.getElementById('movTable')!.innerHTML = `
+  container.innerHTML = `
+    ${totalPages > 1 ? `
+    <div class="pagination-bar">
+      <span class="pagination-info">${total} movimiento${total !== 1 ? 's' : ''}</span>
+      <div class="pagination-controls">
+        <button class="pagination-btn" id="movPrevBtn" ${movCurrentPage <= 1 ? 'disabled' : ''}>← Anterior</button>
+        <span class="pagination-page">Página ${movCurrentPage} de ${totalPages}</span>
+        <button class="pagination-btn" id="movNextBtn" ${movCurrentPage >= totalPages ? 'disabled' : ''}>Siguiente →</button>
+      </div>
+    </div>` : ''}
     <table>
       <thead>
         <tr>
@@ -648,6 +794,19 @@ function renderMovimientosTable(movements: Movement[], search: string, filter: s
       <tbody>${rows}</tbody>
     </table>
   `;
+
+  if (totalPages > 1) {
+    document.getElementById('movPrevBtn')?.addEventListener('click', () => {
+      const s = (document.getElementById('movSearch') as HTMLInputElement).value;
+      const f = (document.getElementById('movFilter') as HTMLSelectElement).value;
+      renderMovimientosTable(movements, s, f, movCurrentPage - 1);
+    });
+    document.getElementById('movNextBtn')?.addEventListener('click', () => {
+      const s = (document.getElementById('movSearch') as HTMLInputElement).value;
+      const f = (document.getElementById('movFilter') as HTMLSelectElement).value;
+      renderMovimientosTable(movements, s, f, movCurrentPage + 1);
+    });
+  }
 }
 
 function renderMovementBadge(m: Movement): string {
@@ -936,7 +1095,7 @@ function renderComparar(): void {
     <div class="section-header">
       <span class="section-title">Categorías por mes</span>
     </div>
-    <div class="table-container">
+    <div class="table-container" style="margin-bottom:24px">
       <table>
         <thead>
           <tr><th>Categoría</th>${catHeaderCells}<th class="text-right">Total</th></tr>
@@ -945,6 +1104,19 @@ function renderComparar(): void {
       </table>
     </div>
     ` : ''}
+
+    ${sorted.length > 1 && categories.length > 0 ? `
+    <div class="section-header">
+      <span class="section-title">Tendencias por categoría</span>
+    </div>
+    <div class="card" style="margin-bottom:24px">
+      <div class="chart-wrapper" style="height:320px">
+        <canvas id="chartCategoryTrends"></canvas>
+      </div>
+    </div>
+    ` : ''}
+
+    <div id="recurrentesSection"></div>
   `;
 
   if (sorted.length > 1) {
@@ -989,6 +1161,85 @@ function renderComparar(): void {
         },
       },
     });
+
+    // Category trends chart
+    if (categories.length > 0) {
+      const customCatMonthData: { cat: CustomCategory; monthTotals: number[] }[] = [];
+      for (const cat of categories) {
+        const monthTotals = sorted.map(s =>
+          s.movements
+            .filter(m => m.customCategory === cat.id && m.importe < 0 && m.tipo !== 'saldo_inicial')
+            .reduce((sum, m) => sum + Math.abs(m.importe), 0)
+        );
+        if (monthTotals.some(v => v > 0)) customCatMonthData.push({ cat, monthTotals });
+      }
+      if (customCatMonthData.length > 0) {
+        const trendCtx = (document.getElementById('chartCategoryTrends') as HTMLCanvasElement).getContext('2d')!;
+        chartInstances['categoryTrends'] = new Chart(trendCtx, {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: customCatMonthData.map(({ cat, monthTotals }) => ({
+              label: cat.name,
+              data: monthTotals,
+              backgroundColor: (cat.color.length === 7 ? cat.color : '#cba6f7') + 'bf',
+              borderColor: cat.color.length === 7 ? cat.color : '#cba6f7',
+              borderWidth: 1,
+              borderRadius: 3,
+            })),
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { font: { size: 11 }, padding: 10 } },
+              tooltip: { callbacks: { label: (ctx: any) => ` ${ctx.dataset.label}: ${formatCurrency(ctx.raw)}` } },
+            },
+            scales: {
+              x: { ticks: { font: { size: 10 } } },
+              y: { ticks: { callback: (v: number) => formatCurrencyShort(v), font: { size: 10 } } },
+            },
+          },
+        });
+      }
+    }
+  }
+
+  // Recurring transactions section
+  const recurrentes = detectRecurring(sorted);
+  const recSection = document.getElementById('recurrentesSection');
+  if (recSection && recurrentes.length > 0) {
+    const recRows = recurrentes.map(r => `
+      <tr>
+        <td>${escHtml(r.descripcion)}</td>
+        <td class="text-right">
+          <span class="badge" style="background:var(--accent-bg,#1e1e2e);color:var(--accent)">${r.mesesCount} mes${r.mesesCount !== 1 ? 'es' : ''}</span>
+        </td>
+        <td class="amount-negative text-right">${formatCurrency(r.importePromedio)}</td>
+        <td class="mono text-right" style="color:var(--text-muted)">${escHtml(r.ultimaFecha)}</td>
+        <td style="color:var(--text-muted);font-size:12px">${escHtml(r.ultimoPeriodo)}</td>
+      </tr>
+    `).join('');
+    recSection.innerHTML = `
+      <div class="section-header">
+        <span class="section-title">Suscripciones y recurrentes</span>
+        <span class="section-subtitle">${recurrentes.length} detectado${recurrentes.length !== 1 ? 's' : ''}</span>
+      </div>
+      <div class="table-container" style="margin-bottom:24px">
+        <table>
+          <thead>
+            <tr>
+              <th>Descripción</th>
+              <th class="text-right">Meses</th>
+              <th class="text-right">Importe promedio</th>
+              <th class="text-right">Última fecha</th>
+              <th>Último período</th>
+            </tr>
+          </thead>
+          <tbody>${recRows}</tbody>
+        </table>
+      </div>
+    `;
   }
 }
 
@@ -1048,7 +1299,7 @@ function renderBuscar(): void {
     <div id="buscarResultados"></div>
   `;
 
-  const run = () => runBuscar();
+  const run = () => { buscarCurrentPage = 1; runBuscar(1); };
   document.getElementById('buscarDesc')!.addEventListener('input', run);
   document.getElementById('buscarMontoMin')!.addEventListener('input', run);
   document.getElementById('buscarMontoMax')!.addEventListener('input', run);
@@ -1059,7 +1310,7 @@ function renderBuscar(): void {
   run();
 }
 
-function runBuscar(): void {
+function runBuscar(page: number = buscarCurrentPage): void {
   const desc = (document.getElementById('buscarDesc') as HTMLInputElement).value.toLowerCase().trim();
   const montoMin = parseFloat((document.getElementById('buscarMontoMin') as HTMLInputElement).value);
   const montoMax = parseFloat((document.getElementById('buscarMontoMax') as HTMLInputElement).value);
@@ -1114,8 +1365,14 @@ function runBuscar(): void {
     return;
   }
 
+  const total = results.length;
   const totalImporte = results.reduce((s, r) => s + r.m.importe, 0);
-  const rows = results.map(({ stmt, m }) => `
+  const totalPages = Math.max(1, Math.ceil(total / BUSCAR_PAGE_SIZE));
+  buscarCurrentPage = Math.max(1, Math.min(page, totalPages));
+  const start = (buscarCurrentPage - 1) * BUSCAR_PAGE_SIZE;
+  const pageResults = results.slice(start, start + BUSCAR_PAGE_SIZE);
+
+  const rows = pageResults.map(({ stmt, m }) => `
     <tr>
       <td class="mono">${escHtml(m.fecha)}</td>
       <td style="color:var(--text-muted);font-size:12px">${escHtml(stmt.period.label)}</td>
@@ -1127,9 +1384,18 @@ function runBuscar(): void {
 
   container.innerHTML = `
     <div class="section-header">
-      <span class="section-title">${results.length} resultado${results.length !== 1 ? 's' : ''}</span>
-      <span class="section-subtitle">total: <span class="${totalImporte >= 0 ? '' : ''}" style="color:${totalImporte >= 0 ? 'var(--positive)' : 'var(--negative)'};font-weight:600">${formatCurrency(totalImporte)}</span></span>
+      <span class="section-title">${total} resultado${total !== 1 ? 's' : ''}</span>
+      <span class="section-subtitle">total: <span style="color:${totalImporte >= 0 ? 'var(--positive)' : 'var(--negative)'};font-weight:600">${formatCurrency(totalImporte)}</span></span>
     </div>
+    ${totalPages > 1 ? `
+    <div class="pagination-bar">
+      <span class="pagination-info">Mostrando ${start + 1}–${Math.min(start + BUSCAR_PAGE_SIZE, total)} de ${total}</span>
+      <div class="pagination-controls">
+        <button class="pagination-btn" id="buscarPrevBtn" ${buscarCurrentPage <= 1 ? 'disabled' : ''}>← Anterior</button>
+        <span class="pagination-page">Página ${buscarCurrentPage} de ${totalPages}</span>
+        <button class="pagination-btn" id="buscarNextBtn" ${buscarCurrentPage >= totalPages ? 'disabled' : ''}>Siguiente →</button>
+      </div>
+    </div>` : ''}
     <div class="table-container">
       <table>
         <thead>
@@ -1142,6 +1408,11 @@ function runBuscar(): void {
       </table>
     </div>
   `;
+
+  if (totalPages > 1) {
+    document.getElementById('buscarPrevBtn')?.addEventListener('click', () => runBuscar(buscarCurrentPage - 1));
+    document.getElementById('buscarNextBtn')?.addEventListener('click', () => runBuscar(buscarCurrentPage + 1));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,6 +1443,13 @@ function renderCategorias(): void {
         <div class="pattern-add-row">
           <input class="pattern-input" data-catid="${cat.id}" type="text" placeholder="regex o texto, ej: netflix|spotify" />
           <button class="pattern-add-btn" data-action="add-pattern" data-catid="${cat.id}">Agregar patrón</button>
+        </div>
+        <div class="budget-limit-row">
+          <label class="buscar-label">Presupuesto mensual</label>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+            <input class="filter-input budget-limit-input" data-catid="${cat.id}" type="number" min="0" placeholder="Sin límite" value="${cat.budgetLimit ?? ''}" style="max-width:180px" />
+            <button class="pattern-add-btn" data-action="save-budget" data-catid="${cat.id}">Guardar</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1222,6 +1500,8 @@ function handleCategoriasClick(e: Event): void {
     addPattern(catId, input);
   } else if (action === 'remove-pattern') {
     removePattern(catId, parseInt(btn.dataset.idx!));
+  } else if (action === 'save-budget') {
+    saveBudget(catId);
   }
 }
 
@@ -1239,6 +1519,7 @@ async function handleCreateCategory(): Promise<void> {
     name,
     color: colorInput.value,
     patterns: [],
+    budgetLimit: null,
   });
   await reapplyAndSave();
   showToast(`Categoría "${name}" creada`, 'success');
@@ -1246,11 +1527,40 @@ async function handleCreateCategory(): Promise<void> {
 }
 
 async function deleteCategory(id: string): Promise<void> {
+  // Flush any previous pending deletion before starting a new one
+  if (pendingDeletedCategory) {
+    clearTimeout(pendingDeletedCategory.timer);
+    pendingDeletedCategory = null;
+    await reapplyAndSave();
+  }
+
+  const originalIdx = categories.findIndex(c => c.id === id);
+  const catToDelete = categories[originalIdx];
+  if (!catToDelete) return;
+
   categories = categories.filter(c => c.id !== id);
-  await reapplyAndSave();
-  showToast('Categoría eliminada', 'success');
   renderCategorias();
   if (activeTab === 'movimientos' && currentIdx >= 0) renderMovimientos(statements[currentIdx]);
+
+  const timer = setTimeout(async () => {
+    pendingDeletedCategory = null;
+    await reapplyAndSave();
+  }, 5000);
+
+  pendingDeletedCategory = { cat: catToDelete, idx: originalIdx, timer };
+
+  showToast('Categoría eliminada', 'success', {
+    label: 'Deshacer',
+    onClick: () => {
+      if (!pendingDeletedCategory || pendingDeletedCategory.cat.id !== id) return;
+      clearTimeout(pendingDeletedCategory.timer);
+      pendingDeletedCategory = null;
+      categories.splice(originalIdx, 0, catToDelete);
+      renderCategorias();
+      if (activeTab === 'movimientos' && currentIdx >= 0) renderMovimientos(statements[currentIdx]);
+      showToast('Categoría restaurada', 'success');
+    },
+  });
 }
 
 async function addPattern(catId: string, input: HTMLInputElement): Promise<void> {
@@ -1275,67 +1585,17 @@ async function removePattern(catId: string, idx: number): Promise<void> {
   renderCategorias();
 }
 
-// ---------------------------------------------------------------------------
-// Formatting helpers
-// ---------------------------------------------------------------------------
-
-function formatCurrency(value: number): string {
-  if (value === undefined || value === null || isNaN(value)) return '$ 0,00';
-  const abs = Math.abs(value);
-  const parts = abs.toFixed(2).split('.');
-  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  const formatted = parts.join(',');
-  return (value < 0 ? '-$ ' : '$ ') + formatted;
+async function saveBudget(catId: string): Promise<void> {
+  const input = document.querySelector(`.budget-limit-input[data-catid="${catId}"]`) as HTMLInputElement;
+  if (!input) return;
+  const cat = categories.find(c => c.id === catId);
+  if (!cat) return;
+  const val = parseFloat(input.value);
+  cat.budgetLimit = (!input.value.trim() || isNaN(val) || val <= 0) ? null : val;
+  await reapplyAndSave();
+  showToast('Presupuesto guardado', 'success');
+  if (activeTab === 'dashboard' && currentIdx >= 0) renderDashboard(statements[currentIdx]);
 }
 
-function formatCurrencyShort(value: number): string {
-  if (Math.abs(value) >= 1_000_000) return '$ ' + (value / 1_000_000).toFixed(1) + 'M';
-  if (Math.abs(value) >= 1_000) return '$ ' + (value / 1_000).toFixed(0) + 'K';
-  return '$ ' + value.toFixed(0);
-}
-
-function movementTypeLabel(tipo: MovementType): string {
-  const labels: Record<MovementType, string> = {
-    saldo_inicial: 'Saldo inicial',
-    compra_debito: 'Compra débito',
-    compra_exterior: 'Compra exterior',
-    ingreso_transferencia: 'Transf. recibida',
-    egreso_transferencia: 'Transf. enviada',
-    ingreso_sueldo: 'Sueldo',
-    debito_automatico: 'Débito auto.',
-    pago_tarjeta: 'Pago tarjeta',
-    impuesto: 'Impuesto',
-    interes: 'Interés',
-    extraccion: 'Extracción',
-    otro: 'Otro',
-  };
-  return labels[tipo] ?? tipo;
-}
-
-function escHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// ---------------------------------------------------------------------------
-// UI helpers
-// ---------------------------------------------------------------------------
-
-function showLoading(show: boolean): void {
-  document.getElementById('loadingOverlay')!.style.display = show ? 'flex' : 'none';
-}
-
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
-
-function showToast(message: string, type: 'success' | 'error' = 'success'): void {
-  const toast = document.getElementById('toast')!;
-  toast.textContent = message;
-  toast.className = `toast ${type} show`;
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.classList.remove('show');
-  }, 3000);
-}
+// parseDateSortKey is imported from formatting.ts but also used locally
+// (re-exported for sidebar and pdf-loader internal use)

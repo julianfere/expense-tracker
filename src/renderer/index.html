@@ -16,6 +16,9 @@
       <span class="titlebar-title">ExpenseTrack</span>
     </div>
     <div class="titlebar-controls">
+      <button class="tb-btn tb-action" id="tbTheme" title="Cambiar tema">&#9681;</button>
+      <button class="tb-btn tb-action" id="tbShortcuts" title="Atajos de teclado">&#9000;</button>
+      <div class="titlebar-separator"></div>
       <button class="tb-btn tb-minimize" id="tbMinimize" title="Minimizar">&#8211;</button>
       <button class="tb-btn tb-maximize" id="tbMaximize" title="Maximizar">&#9744;</button>
       <button class="tb-btn tb-close" id="tbClose" title="Cerrar">&#10005;</button>
@@ -87,6 +90,6 @@
   <div class="toast" id="toast"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
