@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';" />
+  <title>ExpenseTrack — Santander</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">
+        <span class="logo-icon">&#9650;</span>
+        <span class="logo-text">ExpenseTrack</span>
+      </div>
+      <p class="sidebar-subtitle">Santander Argentina</p>
+    </div>
+
+    <div class="sidebar-section-label">Resúmenes</div>
+    <ul class="statement-list" id="statementList">
+      <li class="statement-empty">Sin resúmenes cargados</li>
+    </ul>
+
+    <div class="sidebar-footer">
+      <button class="btn-add-pdf" id="btnAddPdf">
+        <span class="btn-icon">+</span>
+        Agregar PDF
+      </button>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main class="main-content" id="mainContent">
+    <!-- Empty state -->
+    <div class="empty-state" id="emptyState">
+      <div class="empty-icon">&#128193;</div>
+      <h2>No hay resúmenes cargados</h2>
+      <p>Hacé clic en <strong>Agregar PDF</strong> para cargar tu primer resumen de Santander.</p>
+      <button class="btn-primary" id="btnAddPdfMain">Agregar PDF</button>
+    </div>
+
+    <!-- Content (hidden until statement loaded) -->
+    <div class="content-wrapper" id="contentWrapper" style="display:none">
+      <!-- Tab Navigation -->
+      <nav class="tab-nav" id="tabNav">
+        <button class="tab-btn active" data-tab="dashboard">Dashboard</button>
+        <button class="tab-btn" data-tab="movimientos">Movimientos</button>
+        <button class="tab-btn" data-tab="compras">Compras débito</button>
+        <button class="tab-btn" data-tab="tarjetas">Tarjetas crédito</button>
+        <button class="tab-btn" data-tab="comparar">Comparar meses</button>
+      </nav>
+
+      <!-- Tab Content -->
+      <div class="tab-content" id="tabContent"></div>
+    </div>
+  </main>
+
+  <!-- Loading overlay -->
+  <div class="loading-overlay" id="loadingOverlay" style="display:none">
+    <div class="loading-spinner"></div>
+    <p>Procesando PDF...</p>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast" id="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
