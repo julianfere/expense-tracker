@@ -1589,3 +1589,8 @@ tr.fe-inactive td {
   opacity: 0.45;
 }
 
+.qp-chip-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+

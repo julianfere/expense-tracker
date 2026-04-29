@@ -1435,17 +1435,59 @@ function runBuscar(page: number = buscarCurrentPage): void {
 // Categorías — pantalla dedicada
 // ---------------------------------------------------------------------------
 
+// Build candidate patterns to show in the quick-pattern modal
+function buildPatternCandidates(descripcion: string): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string) => { s = s.trim(); if (s.length >= 3 && !seen.has(s)) { seen.add(s); candidates.push(s); } };
+
+  // 1. Merchant extracted from "Compra con tarjeta de debito MERCHANT - tarj nro. XXXX"
+  const m1 = descripcion.match(/tarjeta de d[eé]bito\s+(.+?)\s*-\s*tarj(?:eta)?\s+nro/i);
+  if (m1) {
+    const raw = m1[1].trim();
+    add(raw);
+    // Mercado Pago: "Merpago*taglio" → "taglio"
+    const mp = raw.match(/^(?:merpago|mercadopago)\*(.+)/i);
+    if (mp) add(mp[1].trim());
+    // Payu: "Payu*ar*nombre" → "nombre"
+    const payu = raw.match(/^payu\*[a-z]{2}\*(.+)/i);
+    if (payu) add(payu[1].trim());
+  }
+
+  // 2. Normalized full description (already stripped of card numbers etc.)
+  add(descripcion);
+
+  // 3. First meaningful word(s) — useful for bank-specific prefixes
+  const firstWords = descripcion.split(/\s+/).slice(0, 3).join(' ');
+  add(firstWords);
+
+  return candidates;
+}
+
 function renderUncategorizedPanel(): string {
   if (statements.length === 0) return '';
 
   const EXPENSE_TYPES = new Set(['compra_debito', 'compra_exterior', 'debito_automatico', 'egreso_transferencia', 'pago_tarjeta', 'impuesto', 'extraccion', 'otro']);
+
+  // Pre-compile all existing patterns to filter out already-covered descriptions
+  const compiledPatterns: RegExp[] = [];
+  for (const cat of categories) {
+    for (const p of cat.patterns) {
+      try { compiledPatterns.push(new RegExp(p, 'i')); } catch { /* invalid regex */ }
+    }
+  }
+
+  const matchesExistingPattern = (desc: string) =>
+    compiledPatterns.some(re => re.test(desc));
 
   // Group uncategorized expense movements by normalized description
   const groups = new Map<string, { descripcion: string; count: number; total: number; ejemplo: string }>();
   for (const stmt of statements) {
     for (const m of stmt.movements) {
       if (m.customCategory || !EXPENSE_TYPES.has(m.tipo) || m.importe >= 0) continue;
-      // Normalize: lowercase, strip numbers/tarj-nro suffixes, trim
+      // Skip if already covered by an existing pattern (will be categorized on next reapply)
+      if (matchesExistingPattern(m.descripcion)) continue;
+      // Normalize: lowercase, strip card number suffixes
       const key = m.descripcion
         .toLowerCase()
         .replace(/\s*-\s*tarj(?:eta)?\s+nro\.?\s*\d+/gi, '')
@@ -1476,7 +1518,7 @@ function renderUncategorizedPanel(): string {
       <td class="text-right"><span class="badge" style="background:var(--neutral-bg);color:var(--neutral)">${g.count}×</span></td>
       <td class="amount-negative text-right">${formatCurrency(g.total)}</td>
       <td class="text-right" style="white-space:nowrap">
-        <button class="pattern-add-btn" data-action="quick-pattern" data-desc="${escHtml(g.descripcion)}" style="font-size:11px;padding:3px 9px">+ Patrón</button>
+        <button class="pattern-add-btn" data-action="quick-pattern" data-desc="${escHtml(g.descripcion)}" data-ejemplo="${escHtml(g.ejemplo)}" style="font-size:11px;padding:3px 9px">+ Patrón</button>
       </td>
     </tr>
   `).join('');
@@ -1580,32 +1622,42 @@ function renderCategorias(): void {
   });
 }
 
-function handleQuickPattern(desc: string): void {
+function handleQuickPattern(desc: string, ejemplo: string): void {
   if (categories.length === 0) {
     showToast('Creá al menos una categoría primero', 'error');
     return;
   }
-  // Pre-fill the pattern input of the first category's add-pattern row, or show a mini modal
-  const existing = document.querySelector('.modal-overlay');
-  if (existing) return;
+  if (document.querySelector('.modal-overlay')) return;
 
+  const candidates = buildPatternCandidates(ejemplo);
   const catOptions = categories.map(c =>
     `<option value="${escHtml(c.id)}">${escHtml(c.name)}</option>`
   ).join('');
 
+  const candidateChips = candidates.map((p, i) => `
+    <button class="pattern-chip qp-chip${i === 0 ? ' qp-chip-selected' : ''}"
+      data-pattern="${escHtml(p)}" style="cursor:pointer;user-select:none">
+      ${escHtml(p)}
+    </button>
+  `).join('');
+
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.innerHTML = `
-    <div class="modal" style="width:420px">
+    <div class="modal" style="width:460px">
       <div class="modal-header">
         <h2>Agregar patrón</h2>
         <button class="modal-close" id="qpClose">×</button>
       </div>
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:16px">
         <div>
-          <label class="buscar-label" style="display:block;margin-bottom:6px">Patrón</label>
-          <input class="filter-input" id="qpPattern" type="text" value="${escHtml(desc)}" style="width:100%" />
-          <p style="font-size:11px;color:var(--text-muted);margin-top:5px">Podés editarlo antes de guardar. Se usa como regex (case-insensitive).</p>
+          <label class="buscar-label" style="display:block;margin-bottom:8px">Elegí un patrón base</label>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">${candidateChips}</div>
+        </div>
+        <div>
+          <label class="buscar-label" style="display:block;margin-bottom:6px">Patrón a guardar</label>
+          <input class="filter-input" id="qpPattern" type="text" value="${escHtml(candidates[0] ?? desc)}" style="width:100%" />
+          <p style="font-size:11px;color:var(--text-muted);margin-top:5px">Editalo si querés. Se usa como regex (case-insensitive).</p>
         </div>
         <div>
           <label class="buscar-label" style="display:block;margin-bottom:6px">Categoría</label>
@@ -1619,13 +1671,25 @@ function handleQuickPattern(desc: string): void {
     </div>
   `;
 
+  const patternInput = () => overlay.querySelector('#qpPattern') as HTMLInputElement;
+
+  // Chip selection — click a chip to fill the input
+  overlay.querySelectorAll('.qp-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      overlay.querySelectorAll('.qp-chip').forEach(c => c.classList.remove('qp-chip-selected'));
+      chip.classList.add('qp-chip-selected');
+      patternInput().value = (chip as HTMLElement).dataset.pattern ?? '';
+      patternInput().focus();
+    });
+  });
+
   const close = () => overlay.remove();
   overlay.querySelector('#qpClose')!.addEventListener('click', close);
   overlay.querySelector('#qpCancel')!.addEventListener('click', close);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
   overlay.querySelector('#qpConfirm')!.addEventListener('click', async () => {
-    const pattern = (overlay.querySelector('#qpPattern') as HTMLInputElement).value.trim();
+    const pattern = patternInput().value.trim();
     const catId = (overlay.querySelector('#qpCategory') as HTMLSelectElement).value;
     if (!pattern) { showToast('Ingresá un patrón', 'error'); return; }
     const cat = categories.find(c => c.id === catId);
@@ -1642,7 +1706,7 @@ function handleQuickPattern(desc: string): void {
   });
 
   document.body.appendChild(overlay);
-  requestAnimationFrame(() => (overlay.querySelector('#qpPattern') as HTMLInputElement).select());
+  requestAnimationFrame(() => { patternInput().select(); });
 }
 
 function handleCategoriasClick(e: Event): void {
@@ -1661,7 +1725,7 @@ function handleCategoriasClick(e: Event): void {
   } else if (action === 'save-budget') {
     saveBudget(catId);
   } else if (action === 'quick-pattern') {
-    handleQuickPattern(btn.dataset.desc!);
+    handleQuickPattern(btn.dataset.desc!, btn.dataset.ejemplo ?? btn.dataset.desc!);
   }
 }
 
