@@ -6,7 +6,8 @@
 import type {
   Period, Saldo, Category, CategoryTotals, MovementType, Movement,
   DebitPurchase, CreditConsumo, CreditCard, ParsedStatement,
-  CustomCategory, RecurringItem, ToastAction, ElectronAPI,
+  CustomCategory, RecurringItem, ToastAction, ElectronAPI, FixedExpense,
+  AiSuggestion, AiStatus,
 } from './types.js';
 
 import {
@@ -29,6 +30,18 @@ declare const Chart: any;
 // State
 // ---------------------------------------------------------------------------
 
+const CAT_COLORS = [
+  '#00e5ff', // cyan
+  '#00e676', // green
+  '#ffe033', // yellow
+  '#ff8c00', // orange
+  '#ff4444', // red
+  '#ff4de8', // magenta
+  '#b87fff', // lavender
+  '#5c9dff', // blue
+  '#aaff44', // lime
+] as const;
+
 let statements: ParsedStatement[] = [];
 let currentIdx = -1;
 let activeTab = 'dashboard';
@@ -39,18 +52,22 @@ let movCurrentPage = 1;
 const MOV_PAGE_SIZE = 50;
 let buscarCurrentPage = 1;
 const BUSCAR_PAGE_SIZE = 50;
+let fixedExpenses: FixedExpense[] = [];
+let aiSuggestions: Map<string, { categoryId: string; score: number }> = new Map();
+let aiStatus: AiStatus = { ready: false, loading: false, error: null, modelCached: false };
 
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
 
 document.addEventListener('DOMContentLoaded', async () => {
-  Chart.defaults.color = '#a6adc8';
-  Chart.defaults.borderColor = '#45475a';
+  Chart.defaults.color = '#999999';
+  Chart.defaults.borderColor = '#2a2a2a';
 
-  [statements, categories] = await Promise.all([
+  [statements, categories, fixedExpenses] = await Promise.all([
     api().loadStatements(),
     api().loadCategories(),
+    api().loadFixedExpenses(),
   ]);
 
   // Re-apply categories silently in case patterns changed between sessions
@@ -58,6 +75,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     ...s,
     movements: applyCategories(s.movements, categories),
   }));
+
+  // Load initial AI status
+  aiStatus = await api().aiGetStatus();
+
+  // Listen for AI model download progress from main process
+  api().onAiProgress((status, progress) => {
+    const bar = document.getElementById('aiProgressFill') as HTMLElement | null;
+    const label = document.getElementById('aiProgressLabel') as HTMLElement | null;
+    if (bar) bar.style.width = `${progress}%`;
+    if (label) label.textContent = status;
+  });
 
   renderSidebar();
   if (statements.length > 0) selectStatement(0);
@@ -86,7 +114,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const tab = btn.dataset.tab;
     if (!tab) return;
     // These tabs work even without a loaded statement
-    if (tab === 'categorias' || tab === 'comparar' || tab === 'buscar') {
+    if (tab === 'categorias' || tab === 'comparar' || tab === 'buscar' || tab === 'gastos-fijos') {
       document.getElementById('emptyState')!.style.display = 'none';
       document.getElementById('contentWrapper')!.style.display = 'flex';
     }
@@ -438,6 +466,7 @@ function renderTab(tab: string): void {
   if (tab === 'categorias') { renderCategorias(); return; }
   if (tab === 'comparar') { renderComparar(); return; }
   if (tab === 'buscar') { renderBuscar(); return; }
+  if (tab === 'gastos-fijos') { renderGastosFijos(); return; }
 
   if (currentIdx < 0) return;
   const stmt = statements[currentIdx];
@@ -577,9 +606,9 @@ function renderDashboard(stmt: ParsedStatement): void {
         labels: stmt.categoryTotals.categories.map(c => c.nombre),
         datasets: [{
           data: stmt.categoryTotals.categories.map(c => c.monto),
-          backgroundColor: ['#cba6f7','#89b4fa','#a6e3a1','#f9e2af','#fab387','#94e2d5'],
+          backgroundColor: ['#00e5ff','#00e676','#ffe033','#ff8c00','#b87fff','#5c9dff','#ff4de8','#aaff44','#ff4444'],
           borderWidth: 2,
-          borderColor: '#1e1e2e',
+          borderColor: '#0f0f0f',
         }],
       },
       options: {
@@ -607,7 +636,7 @@ function renderDashboard(stmt: ParsedStatement): void {
         datasets: [{
           label: 'Egresos diarios',
           data: dailyData.values,
-          backgroundColor: 'rgba(203,166,247,0.7)',
+          backgroundColor: 'rgba(0,229,255,0.5)',
           borderRadius: 4,
         }],
       },
@@ -678,7 +707,7 @@ function detectRecurring(stmts: ParsedStatement[]): RecurringItem[] {
     g.occurrences.forEach(o => descFreq.set(o.desc, (descFreq.get(o.desc) ?? 0) + 1));
     const topDesc = [...descFreq.entries()].sort((a, b) => b[1] - a[1])[0][0];
     const latest = [...g.occurrences].sort((a, b) => parseDateSortKey(b.fecha) - parseDateSortKey(a.fecha))[0];
-    results.push({ descripcion: topDesc, mesesCount: g.periods.size, importePromedio, ultimaFecha: latest.fecha, ultimoPeriodo: latest.period });
+    results.push({ descripcion: topDesc, mesesCount: g.periods.size, importePromedio, importeUltimo: latest.importe, ultimaFecha: latest.fecha, ultimoPeriodo: latest.period });
   }
   return results.sort((a, b) => b.mesesCount - a.mesesCount || b.importePromedio - a.importePromedio);
 }
@@ -1147,9 +1176,9 @@ function renderComparar(): void {
         labels,
         datasets: [{
           label: 'Saldo final', data: saldos,
-          borderColor: '#cba6f7', backgroundColor: 'rgba(203,166,247,0.08)',
+          borderColor: '#00e5ff', backgroundColor: 'rgba(0,229,255,0.08)',
           tension: 0.3, fill: true,
-          pointBackgroundColor: '#cba6f7', pointRadius: 4,
+          pointBackgroundColor: '#00e5ff', pointRadius: 4,
         }],
       },
       options: {
@@ -1182,8 +1211,8 @@ function renderComparar(): void {
             datasets: customCatMonthData.map(({ cat, monthTotals }) => ({
               label: cat.name,
               data: monthTotals,
-              backgroundColor: (cat.color.length === 7 ? cat.color : '#cba6f7') + 'bf',
-              borderColor: cat.color.length === 7 ? cat.color : '#cba6f7',
+              backgroundColor: (cat.color.length === 7 ? cat.color : CAT_COLORS[0]) + 'bf',
+              borderColor: cat.color.length === 7 ? cat.color : CAT_COLORS[0],
               borderWidth: 1,
               borderRadius: 3,
             })),
@@ -1419,6 +1448,106 @@ function runBuscar(page: number = buscarCurrentPage): void {
 // Categorías — pantalla dedicada
 // ---------------------------------------------------------------------------
 
+function renderAiPanel(): string {
+  if (categories.length === 0) {
+    return `
+      <div class="ai-panel" style="margin-bottom:24px">
+        <div class="ai-panel-header">
+          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
+        </div>
+        <p style="font-size:12px;color:var(--text-muted);margin-top:8px">
+          Creá al menos una categoría para activar las sugerencias de IA.
+        </p>
+      </div>
+    `;
+  }
+
+  if (!aiStatus.ready && !aiStatus.loading) {
+    return `
+      <div class="ai-panel" style="margin-bottom:24px">
+        <div class="ai-panel-header">
+          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
+        </div>
+        <p style="font-size:12px;color:var(--text-muted);margin-top:8px;margin-bottom:14px">
+          Descargá un modelo liviano (~45 MB, una sola vez) para que la IA sugiera categorías
+          automáticamente a tus movimientos sin categorizar.
+        </p>
+        ${aiStatus.error ? `<p style="font-size:12px;color:var(--negative);margin-bottom:10px">Error: ${escHtml(aiStatus.error)}</p>` : ''}
+        <button class="pattern-add-btn" id="btnAiActivate" style="font-size:13px;padding:8px 16px">Activar IA</button>
+      </div>
+    `;
+  }
+
+  if (aiStatus.loading) {
+    return `
+      <div class="ai-panel" style="margin-bottom:24px">
+        <div class="ai-panel-header">
+          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
+        </div>
+        <p id="aiProgressLabel" style="font-size:12px;color:var(--text-muted);margin-top:8px;margin-bottom:10px">Descargando modelo...</p>
+        <div class="ai-progress-bar">
+          <div class="ai-progress-fill" id="aiProgressFill" style="width:0%"></div>
+        </div>
+        <p style="font-size:11px;color:var(--text-muted);margin-top:6px">Solo se descarga la primera vez</p>
+      </div>
+    `;
+  }
+
+  // AI is ready — show suggestions
+  const suggestionsList = Array.from(aiSuggestions.entries());
+  const validSuggestions = suggestionsList.filter(([, s]) => categories.some(c => c.id === s.categoryId));
+
+  const suggestionRows = validSuggestions.map(([desc, s]) => {
+    const cat = categories.find(c => c.id === s.categoryId)!;
+    const pct = Math.round(s.score * 100);
+    return `
+      <tr>
+        <td style="font-size:12px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(desc)}">${escHtml(desc)}</td>
+        <td><span class="badge" style="background:${cat.color}1a;color:${cat.color}">${escHtml(cat.name)}</span></td>
+        <td>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="ai-confidence-track"><div class="ai-confidence-fill" style="width:${pct}%;background:${cat.color}"></div></div>
+            <span style="font-size:11px;color:var(--text-muted);white-space:nowrap">${pct}%</span>
+          </div>
+        </td>
+        <td class="text-right" style="white-space:nowrap">
+          <button class="pattern-add-btn" data-action="ai-accept" data-desc="${escHtml(desc)}" data-catid="${cat.id}" style="font-size:11px;padding:3px 9px;margin-right:4px">Aplicar</button>
+          <button class="cat-btn" data-action="ai-ignore" data-desc="${escHtml(desc)}" style="font-size:11px">Ignorar</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  return `
+    <div class="ai-panel" style="margin-bottom:24px">
+      <div class="ai-panel-header">
+        <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
+        ${validSuggestions.length > 0
+          ? `<span class="badge" style="background:var(--accent-bg);color:var(--accent);margin-left:8px">${validSuggestions.length} sugerencia${validSuggestions.length !== 1 ? 's' : ''}</span>`
+          : ''}
+        <div style="flex:1"></div>
+        <button class="cat-btn" id="btnAiRefresh" style="font-size:11px">Actualizar</button>
+      </div>
+      ${validSuggestions.length === 0
+        ? '<p style="font-size:12px;color:var(--text-muted);margin-top:10px">Sin sugerencias. Puede que todos los movimientos ya estén categorizados.</p>'
+        : `<div class="table-container" style="margin-top:12px">
+            <table>
+              <thead>
+                <tr>
+                  <th>Descripción</th>
+                  <th>Sugerencia</th>
+                  <th>Confianza</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>${suggestionRows}</tbody>
+            </table>
+          </div>`
+      }
+    </div>
+  `;
+}
+
 function renderCategorias(): void {
   const content = document.getElementById('tabContent')!;
 
@@ -1458,11 +1587,15 @@ function renderCategorias(): void {
   content.innerHTML = `
     <div class="top-bar"><h1>Categorías</h1></div>
 
+    ${renderAiPanel()}
+
     <div class="card" style="margin-bottom:24px">
       <div class="section-title" style="margin-bottom:12px">Nueva categoría</div>
       <div class="new-cat-row">
         <input class="new-cat-name" id="newCatName" type="text" placeholder="Nombre de la categoría" />
-        <input class="new-cat-color" id="newCatColor" type="color" value="#cba6f7" />
+        <div class="cat-color-picker" id="catColorPicker">
+          ${CAT_COLORS.map(c => `<button class="cat-color-swatch-btn${c === CAT_COLORS[0] ? ' selected' : ''}" data-color="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+        </div>
         <button class="new-cat-add" id="btnCreateCat">Agregar</button>
       </div>
       <p style="margin-top:10px;font-size:12px;color:var(--text-muted)">
@@ -1485,6 +1618,69 @@ function renderCategorias(): void {
   document.getElementById('newCatName')!.addEventListener('keydown', (e) => {
     if ((e as KeyboardEvent).key === 'Enter') handleCreateCategory();
   });
+  document.getElementById('catColorPicker')!.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('.cat-color-swatch-btn') as HTMLElement | null;
+    if (!btn) return;
+    document.querySelectorAll('#catColorPicker .cat-color-swatch-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+  });
+  document.getElementById('btnAiActivate')?.addEventListener('click', handleAiInitialize);
+  document.getElementById('btnAiRefresh')?.addEventListener('click', handleAiSuggest);
+}
+
+async function handleAiInitialize(): Promise<void> {
+  aiStatus = { ...aiStatus, loading: true, error: null };
+  renderCategorias();
+  const result = await api().aiInitialize();
+  aiStatus = await api().aiGetStatus();
+  if (!result.success) {
+    showToast(`Error al cargar modelo: ${result.error}`, 'error');
+    renderCategorias();
+    return;
+  }
+  await handleAiSuggest();
+}
+
+async function handleAiSuggest(): Promise<void> {
+  if (!aiStatus.ready) return;
+  const EXPENSE_TYPES = new Set(['compra_debito', 'compra_exterior', 'debito_automatico', 'egreso_transferencia', 'pago_tarjeta', 'impuesto', 'extraccion', 'otro']);
+  const movementsToCheck = statements.flatMap(s =>
+    s.movements.filter(m =>
+      !m.customCategory &&
+      m.importe < 0 &&
+      EXPENSE_TYPES.has(m.tipo)
+    )
+  );
+  if (movementsToCheck.length === 0) {
+    aiSuggestions = new Map();
+    renderCategorias();
+    return;
+  }
+  const result = await api().aiSuggestCategories(
+    movementsToCheck.map(m => ({ descripcion: m.descripcion, tipo: m.tipo })),
+    categories.map(c => ({ id: c.id, name: c.name, patterns: c.patterns }))
+  );
+  if (result.success && result.suggestions) {
+    const sug = result.suggestions as AiSuggestion[];
+    aiSuggestions = new Map(sug.map(s => [s.descripcion, { categoryId: s.categoryId, score: s.score }]));
+  }
+  renderCategorias();
+}
+
+async function handleAcceptSuggestion(descripcion: string, categoryId: string): Promise<void> {
+  const cat = categories.find(c => c.id === categoryId);
+  if (!cat) return;
+  // Extract clean merchant name from description for use as pattern
+  const m1 = descripcion.match(/tarjeta de d[eé]bito\s+(.+?)\s*[-–]\s*tarj/i);
+  const m2 = descripcion.match(/^compra (?:en|con|a)\s+(.+)/i);
+  const pattern = m1 ? m1[1].trim() : m2 ? m2[1].trim() : descripcion.trim();
+  if (!cat.patterns.includes(pattern)) {
+    cat.patterns.push(pattern);
+    await reapplyAndSave();
+    showToast(`Patrón "${pattern}" agregado a "${cat.name}"`, 'success');
+  }
+  aiSuggestions.delete(descripcion);
+  renderCategorias();
 }
 
 function handleCategoriasClick(e: Event): void {
@@ -1502,22 +1698,30 @@ function handleCategoriasClick(e: Event): void {
     removePattern(catId, parseInt(btn.dataset.idx!));
   } else if (action === 'save-budget') {
     saveBudget(catId);
+  } else if (action === 'ai-accept') {
+    const desc = btn.dataset.desc!;
+    handleAcceptSuggestion(desc, catId);
+  } else if (action === 'ai-ignore') {
+    const desc = btn.dataset.desc!;
+    aiSuggestions.delete(desc);
+    renderCategorias();
   }
 }
 
 async function handleCreateCategory(): Promise<void> {
   const nameInput = document.getElementById('newCatName') as HTMLInputElement;
-  const colorInput = document.getElementById('newCatColor') as HTMLInputElement;
   const name = nameInput.value.trim();
   if (!name) {
     showToast('Ingresá un nombre para la categoría', 'error');
     nameInput.focus();
     return;
   }
+  const selectedSwatch = document.querySelector('#catColorPicker .cat-color-swatch-btn.selected') as HTMLElement | null;
+  const color = selectedSwatch?.dataset.color ?? CAT_COLORS[0];
   categories.push({
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     name,
-    color: colorInput.value,
+    color,
     patterns: [],
     budgetLimit: null,
   });
@@ -1595,6 +1799,271 @@ async function saveBudget(catId: string): Promise<void> {
   await reapplyAndSave();
   showToast('Presupuesto guardado', 'success');
   if (activeTab === 'dashboard' && currentIdx >= 0) renderDashboard(statements[currentIdx]);
+}
+
+// ---------------------------------------------------------------------------
+// Gastos fijos
+// ---------------------------------------------------------------------------
+
+function renderGastosFijos(): void {
+  const content = document.getElementById('tabContent')!;
+
+  // Auto-update importe for active expenses that have a patron, using the most
+  // recent statement where the pattern matched at least one movement.
+  let autoUpdated = false;
+  const sortedStmts = [...statements].sort((a, b) => comparePeriods(b.period, a.period));
+  for (const fe of fixedExpenses) {
+    if (!fe.activo || !fe.patron.trim()) continue;
+    let re: RegExp;
+    try { re = new RegExp(fe.patron, 'i'); } catch { continue; }
+    for (const stmt of sortedStmts) {
+      let total = 0;
+      for (const m of stmt.movements) {
+        if (m.importe < 0 && m.tipo !== 'saldo_inicial' && re.test(m.descripcion))
+          total += Math.abs(m.importe);
+      }
+      if (total > 0) {
+        if (fe.importe !== total) { fe.importe = total; autoUpdated = true; }
+        break;
+      }
+    }
+  }
+  if (autoUpdated) api().saveFixedExpenses(fixedExpenses);
+
+  const stmt = currentIdx >= 0 ? statements[currentIdx] : null;
+
+  const totalFijos = fixedExpenses.filter(f => f.activo).reduce((s, f) => s + f.importe, 0);
+
+  // Match each fixed expense against current statement's movements
+  const matchData = fixedExpenses.map(fe => {
+    if (!stmt || !fe.patron.trim()) return { fe, matched: null as number | null };
+    let total = 0;
+    let found = false;
+    try {
+      const re = new RegExp(fe.patron, 'i');
+      for (const m of stmt.movements) {
+        if (m.importe < 0 && m.tipo !== 'saldo_inicial' && re.test(m.descripcion)) {
+          total += Math.abs(m.importe);
+          found = true;
+        }
+      }
+    } catch { /* invalid regex */ }
+    return { fe, matched: found ? total : null };
+  });
+
+  const rows = matchData.map(({ fe, matched }) => {
+    const diffHtml = matched !== null
+      ? (() => {
+          const diff = matched - fe.importe;
+          const cls = diff > 0 ? 'amount-negative' : 'amount-positive';
+          const sign = diff > 0 ? '+' : '';
+          return `<td class="${cls} text-right">${sign}${formatCurrency(diff)}</td>
+                  <td class="amount-neutral text-right">${formatCurrency(matched)}</td>`;
+        })()
+      : `<td style="color:var(--text-muted)" class="text-right">—</td>
+         <td style="color:var(--text-muted)" class="text-right">—</td>`;
+
+    const activeBadge = fe.activo
+      ? ''
+      : '<span class="badge" style="background:rgba(255,68,68,.15);color:#ff4444;margin-left:6px">inactivo</span>';
+
+    return `
+      <tr data-feid="${fe.id}" class="${fe.activo ? '' : 'fe-inactive'}">
+        <td>${escHtml(fe.nombre)}${activeBadge}</td>
+        <td class="mono" style="color:var(--text-muted);font-size:12px">${escHtml(fe.patron) || '<em style="color:var(--text-muted)">sin patrón</em>'}</td>
+        <td class="amount-neutral text-right">${formatCurrency(fe.importe)}</td>
+        ${diffHtml}
+        <td class="text-right">
+          <button class="cat-btn" data-action="fe-toggle" data-feid="${fe.id}" title="${fe.activo ? 'Desactivar' : 'Activar'}">${fe.activo ? 'Pausar' : 'Activar'}</button>
+          <button class="cat-btn danger" data-action="fe-delete" data-feid="${fe.id}" title="Eliminar">Eliminar</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  const matchColHeaders = stmt
+    ? '<th class="text-right">Diferencia</th><th class="text-right">Real en el mes</th>'
+    : '<th class="text-right" colspan="2" style="color:var(--text-muted)">Cargá un PDF para ver el real</th>';
+
+  const detectedCount = matchData.filter(d => d.matched !== null).length;
+  const totalReal = matchData.reduce((s, d) => s + (d.matched ?? 0), 0);
+
+  // Build suggestions from recurring — only those not already in fixedExpenses
+  const suggestions = buildFixedSuggestions();
+
+  const suggestionsHtml = suggestions.length === 0 ? '' : `
+    <div class="section-header" style="margin-top:24px">
+      <span class="section-title">Sugerencias basadas en tus resúmenes</span>
+      <span class="section-subtitle">${suggestions.length} recurrente${suggestions.length !== 1 ? 's' : ''} detectado${suggestions.length !== 1 ? 's' : ''}</span>
+    </div>
+    <div class="card" style="margin-bottom:24px">
+      <table style="width:100%">
+        <thead>
+          <tr>
+            <th>Descripción</th>
+            <th class="text-right">Meses detectado</th>
+            <th class="text-right">Importe promedio</th>
+            <th class="text-right"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${suggestions.map(r => `
+            <tr>
+              <td>${escHtml(r.descripcion)}</td>
+              <td class="text-right"><span class="badge" style="background:var(--accent-bg,#1e1e2e);color:var(--accent)">${r.mesesCount} mes${r.mesesCount !== 1 ? 'es' : ''}</span></td>
+              <td class="amount-negative text-right">${formatCurrency(r.importeUltimo)}</td>
+              <td class="text-right">
+                <button class="pattern-add-btn" data-action="fe-import" data-desc="${escHtml(r.descripcion)}" data-importe="${r.importeUltimo.toFixed(2)}">Importar</button>
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  content.innerHTML = `
+    <div class="top-bar">
+      <h1>Gastos fijos</h1>
+      ${stmt ? `<span class="period-badge">${escHtml(stmt.period.label)}</span>` : ''}
+    </div>
+
+    <div class="summary-grid" style="margin-bottom:24px">
+      <div class="card">
+        <div class="card-title">Total fijos estimados</div>
+        <div class="card-value negative">${formatCurrency(totalFijos)}</div>
+        <div class="card-sub">${fixedExpenses.filter(f => f.activo).length} activo${fixedExpenses.filter(f => f.activo).length !== 1 ? 's' : ''}</div>
+      </div>
+      ${stmt ? `
+      <div class="card">
+        <div class="card-title">Detectado en ${escHtml(stmt.period.label)}</div>
+        <div class="card-value">${formatCurrency(totalReal)}</div>
+        <div class="card-sub">${detectedCount} de ${fixedExpenses.length} matcheado${detectedCount !== 1 ? 's' : ''}</div>
+      </div>` : ''}
+    </div>
+
+    <div class="card" style="margin-bottom:24px">
+      <div class="section-title" style="margin-bottom:12px">Agregar gasto fijo</div>
+      <div class="new-cat-row" style="flex-wrap:wrap;gap:10px">
+        <input class="new-cat-name" id="feNombre" type="text" placeholder="Nombre (ej: Alquiler, Netflix...)" style="flex:2;min-width:160px" />
+        <input class="filter-input" id="feImporte" type="number" min="0" placeholder="Importe estimado" style="max-width:180px" />
+        <input class="filter-input" id="fePatron" type="text" placeholder="Patrón de búsqueda (opcional)" style="flex:2;min-width:160px" />
+        <button class="new-cat-add" id="btnAddFe">Agregar</button>
+      </div>
+      <p style="margin-top:8px;font-size:12px;color:var(--text-muted)">
+        El patrón es un texto o regex que se compara contra los movimientos del resumen activo para calcular el gasto real.
+      </p>
+    </div>
+
+    ${fixedExpenses.length > 0 ? `
+    <div class="section-header">
+      <span class="section-title">Gastos registrados</span>
+      <span class="section-subtitle">${fixedExpenses.length} en total</span>
+    </div>
+    <div class="table-container" style="margin-bottom:24px">
+      <table>
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Patrón</th>
+            <th class="text-right">Estimado</th>
+            ${matchColHeaders}
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="feTableBody">${rows}</tbody>
+      </table>
+    </div>` : '<div class="no-data" style="margin-bottom:24px">Todavía no registraste ningún gasto fijo.</div>'}
+
+    ${suggestionsHtml}
+  `;
+
+  document.getElementById('btnAddFe')!.addEventListener('click', handleAddFixedExpense);
+  document.getElementById('feNombre')!.addEventListener('keydown', (e) => {
+    if ((e as KeyboardEvent).key === 'Enter') handleAddFixedExpense();
+  });
+
+  content.addEventListener('click', handleGastosFijosClick);
+}
+
+function buildFixedSuggestions(): RecurringItem[] {
+  const sorted = [...statements].sort((a, b) => comparePeriods(a.period, b.period));
+  if (sorted.length < 2) return [];
+  const recurring = detectRecurring(sorted);
+  const existingPatterns = new Set(fixedExpenses.map(f => f.patron.toLowerCase().trim()).filter(Boolean));
+  const existingNames = new Set(fixedExpenses.map(f => normalizeDescription(f.nombre)));
+  return recurring.filter(r => {
+    const norm = normalizeDescription(r.descripcion);
+    return !existingNames.has(norm) && !existingPatterns.has(r.descripcion.toLowerCase().trim());
+  }).slice(0, 10);
+}
+
+async function handleAddFixedExpense(): Promise<void> {
+  const nombreInput = document.getElementById('feNombre') as HTMLInputElement;
+  const importeInput = document.getElementById('feImporte') as HTMLInputElement;
+  const patronInput = document.getElementById('fePatron') as HTMLInputElement;
+
+  const nombre = nombreInput.value.trim();
+  const importe = parseFloat(importeInput.value);
+  const patron = patronInput.value.trim();
+
+  if (!nombre) { showToast('Ingresá un nombre', 'error'); nombreInput.focus(); return; }
+  if (isNaN(importe) || importe <= 0) { showToast('Ingresá un importe válido', 'error'); importeInput.focus(); return; }
+
+  fixedExpenses.push({
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    nombre,
+    importe,
+    patron,
+    activo: true,
+  });
+  await api().saveFixedExpenses(fixedExpenses);
+  showToast(`"${nombre}" agregado`, 'success');
+  renderGastosFijos();
+}
+
+function handleGastosFijosClick(e: Event): void {
+  const btn = (e.target as HTMLElement).closest('[data-action]') as HTMLElement | null;
+  if (!btn) return;
+  const action = btn.dataset.action!;
+
+  if (action === 'fe-delete') {
+    deleteFixedExpense(btn.dataset.feid!);
+  } else if (action === 'fe-toggle') {
+    toggleFixedExpense(btn.dataset.feid!);
+  } else if (action === 'fe-import') {
+    importFixedSuggestion(btn.dataset.desc!, parseFloat(btn.dataset.importe!));
+  }
+}
+
+async function deleteFixedExpense(id: string): Promise<void> {
+  const fe = fixedExpenses.find(f => f.id === id);
+  if (!fe) return;
+  fixedExpenses = fixedExpenses.filter(f => f.id !== id);
+  await api().saveFixedExpenses(fixedExpenses);
+  showToast(`"${fe.nombre}" eliminado`, 'success');
+  renderGastosFijos();
+}
+
+async function toggleFixedExpense(id: string): Promise<void> {
+  const fe = fixedExpenses.find(f => f.id === id);
+  if (!fe) return;
+  fe.activo = !fe.activo;
+  await api().saveFixedExpenses(fixedExpenses);
+  renderGastosFijos();
+}
+
+async function importFixedSuggestion(desc: string, importe: number): Promise<void> {
+  fixedExpenses.push({
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    nombre: desc,
+    importe,
+    patron: desc,
+    activo: true,
+  });
+  await api().saveFixedExpenses(fixedExpenses);
+  showToast(`"${desc}" importado`, 'success');
+  renderGastosFijos();
 }
 
 // parseDateSortKey is imported from formatting.ts but also used locally

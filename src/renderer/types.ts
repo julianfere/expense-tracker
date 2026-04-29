@@ -82,6 +82,7 @@ export interface RecurringItem {
   descripcion: string;
   mesesCount: number;
   importePromedio: number;
+  importeUltimo: number;
   ultimaFecha: string;
   ultimoPeriodo: string;
 }
@@ -91,6 +92,27 @@ export interface ToastAction {
   onClick: () => void;
 }
 
+export interface FixedExpense {
+  id: string;
+  nombre: string;
+  importe: number;
+  patron: string;   // regex/texto para matchear en movimientos; vacío = sin match
+  activo: boolean;
+}
+
+export interface AiSuggestion {
+  descripcion: string;
+  categoryId: string;
+  score: number;
+}
+
+export interface AiStatus {
+  ready: boolean;
+  loading: boolean;
+  error: string | null;
+  modelCached: boolean;
+}
+
 export interface ElectronAPI {
   openPdfDialog(): Promise<string[] | null>;
   parsePdf(filePath: string): Promise<{ success: boolean; data?: ParsedStatement; error?: string }>;
@@ -98,7 +120,16 @@ export interface ElectronAPI {
   loadStatements(): Promise<ParsedStatement[]>;
   loadCategories(): Promise<CustomCategory[]>;
   saveCategories(data: CustomCategory[]): Promise<{ success: boolean }>;
+  loadFixedExpenses(): Promise<FixedExpense[]>;
+  saveFixedExpenses(data: FixedExpense[]): Promise<{ success: boolean }>;
   windowMinimize(): Promise<void>;
   windowMaximize(): Promise<void>;
   windowClose(): Promise<void>;
+  aiGetStatus(): Promise<AiStatus>;
+  aiInitialize(): Promise<{ success: boolean; error?: string }>;
+  aiSuggestCategories(
+    movements: Array<{ descripcion: string; tipo: string }>,
+    categories: Array<{ id: string; name: string; patterns: string[] }>
+  ): Promise<{ success: boolean; suggestions?: AiSuggestion[]; error?: string }>;
+  onAiProgress(callback: (status: string, progress: number) => void): void;
 }
