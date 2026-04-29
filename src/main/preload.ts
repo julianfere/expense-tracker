@@ -28,22 +28,4 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
   windowMaximize: () => ipcRenderer.invoke('window-maximize'),
   windowClose: () => ipcRenderer.invoke('window-close'),
-
-  aiGetStatus: (): Promise<unknown> =>
-    ipcRenderer.invoke('ai-get-status'),
-
-  aiInitialize: (): Promise<{ success: boolean; error?: string }> =>
-    ipcRenderer.invoke('ai-initialize'),
-
-  aiSuggestCategories: (
-    movements: Array<{ descripcion: string; tipo: string }>,
-    categories: Array<{ id: string; name: string; patterns: string[] }>
-  ): Promise<{ success: boolean; suggestions?: unknown[]; error?: string }> =>
-    ipcRenderer.invoke('ai-suggest-categories', movements, categories),
-
-  onAiProgress: (callback: (status: string, progress: number) => void): void => {
-    ipcRenderer.on('ai-progress', (_event, data: { status: string; progress: number }) => {
-      callback(data.status, data.progress);
-    });
-  },
 });

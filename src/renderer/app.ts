@@ -7,7 +7,6 @@ import type {
   Period, Saldo, Category, CategoryTotals, MovementType, Movement,
   DebitPurchase, CreditConsumo, CreditCard, ParsedStatement,
   CustomCategory, RecurringItem, ToastAction, ElectronAPI, FixedExpense,
-  AiSuggestion, AiStatus,
 } from './types.js';
 
 import {
@@ -53,8 +52,6 @@ const MOV_PAGE_SIZE = 50;
 let buscarCurrentPage = 1;
 const BUSCAR_PAGE_SIZE = 50;
 let fixedExpenses: FixedExpense[] = [];
-let aiSuggestions: Map<string, { categoryId: string; score: number }> = new Map();
-let aiStatus: AiStatus = { ready: false, loading: false, error: null, modelCached: false };
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -76,16 +73,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     movements: applyCategories(s.movements, categories),
   }));
 
-  // Load initial AI status
-  aiStatus = await api().aiGetStatus();
-
-  // Listen for AI model download progress from main process
-  api().onAiProgress((status, progress) => {
-    const bar = document.getElementById('aiProgressFill') as HTMLElement | null;
-    const label = document.getElementById('aiProgressLabel') as HTMLElement | null;
-    if (bar) bar.style.width = `${progress}%`;
-    if (label) label.textContent = status;
-  });
 
   renderSidebar();
   if (statements.length > 0) selectStatement(0);
@@ -1448,102 +1435,69 @@ function runBuscar(page: number = buscarCurrentPage): void {
 // Categorías — pantalla dedicada
 // ---------------------------------------------------------------------------
 
-function renderAiPanel(): string {
-  if (categories.length === 0) {
-    return `
-      <div class="ai-panel" style="margin-bottom:24px">
-        <div class="ai-panel-header">
-          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
-        </div>
-        <p style="font-size:12px;color:var(--text-muted);margin-top:8px">
-          Creá al menos una categoría para activar las sugerencias de IA.
-        </p>
-      </div>
-    `;
+function renderUncategorizedPanel(): string {
+  if (statements.length === 0) return '';
+
+  const EXPENSE_TYPES = new Set(['compra_debito', 'compra_exterior', 'debito_automatico', 'egreso_transferencia', 'pago_tarjeta', 'impuesto', 'extraccion', 'otro']);
+
+  // Group uncategorized expense movements by normalized description
+  const groups = new Map<string, { descripcion: string; count: number; total: number; ejemplo: string }>();
+  for (const stmt of statements) {
+    for (const m of stmt.movements) {
+      if (m.customCategory || !EXPENSE_TYPES.has(m.tipo) || m.importe >= 0) continue;
+      // Normalize: lowercase, strip numbers/tarj-nro suffixes, trim
+      const key = m.descripcion
+        .toLowerCase()
+        .replace(/\s*-\s*tarj(?:eta)?\s+nro\.?\s*\d+/gi, '')
+        .replace(/\s+var\s*\/\s*\d+\s+\d+$/i, '')
+        .replace(/\s+\d{6,}/g, '')
+        .trim();
+      if (key.length < 4) continue;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.count++;
+        existing.total += Math.abs(m.importe);
+      } else {
+        groups.set(key, { descripcion: key, count: 1, total: Math.abs(m.importe), ejemplo: m.descripcion });
+      }
+    }
   }
 
-  if (!aiStatus.ready && !aiStatus.loading) {
-    return `
-      <div class="ai-panel" style="margin-bottom:24px">
-        <div class="ai-panel-header">
-          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
-        </div>
-        <p style="font-size:12px;color:var(--text-muted);margin-top:8px;margin-bottom:14px">
-          Descargá un modelo liviano (~45 MB, una sola vez) para que la IA sugiera categorías
-          automáticamente a tus movimientos sin categorizar.
-        </p>
-        ${aiStatus.error ? `<p style="font-size:12px;color:var(--negative);margin-bottom:10px">Error: ${escHtml(aiStatus.error)}</p>` : ''}
-        <button class="pattern-add-btn" id="btnAiActivate" style="font-size:13px;padding:8px 16px">Activar IA</button>
-      </div>
-    `;
-  }
+  if (groups.size === 0) return '';
 
-  if (aiStatus.loading) {
-    return `
-      <div class="ai-panel" style="margin-bottom:24px">
-        <div class="ai-panel-header">
-          <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
-        </div>
-        <p id="aiProgressLabel" style="font-size:12px;color:var(--text-muted);margin-top:8px;margin-bottom:10px">Descargando modelo...</p>
-        <div class="ai-progress-bar">
-          <div class="ai-progress-fill" id="aiProgressFill" style="width:0%"></div>
-        </div>
-        <p style="font-size:11px;color:var(--text-muted);margin-top:6px">Solo se descarga la primera vez</p>
-      </div>
-    `;
-  }
+  // Sort by count desc, then total desc — top 15
+  const sorted = [...groups.values()]
+    .sort((a, b) => b.count - a.count || b.total - a.total)
+    .slice(0, 15);
 
-  // AI is ready — show suggestions
-  const suggestionsList = Array.from(aiSuggestions.entries());
-  const validSuggestions = suggestionsList.filter(([, s]) => categories.some(c => c.id === s.categoryId));
-
-  const suggestionRows = validSuggestions.map(([desc, s]) => {
-    const cat = categories.find(c => c.id === s.categoryId)!;
-    const pct = Math.round(s.score * 100);
-    return `
-      <tr>
-        <td style="font-size:12px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(desc)}">${escHtml(desc)}</td>
-        <td><span class="badge" style="background:${cat.color}1a;color:${cat.color}">${escHtml(cat.name)}</span></td>
-        <td>
-          <div style="display:flex;align-items:center;gap:8px">
-            <div class="ai-confidence-track"><div class="ai-confidence-fill" style="width:${pct}%;background:${cat.color}"></div></div>
-            <span style="font-size:11px;color:var(--text-muted);white-space:nowrap">${pct}%</span>
-          </div>
-        </td>
-        <td class="text-right" style="white-space:nowrap">
-          <button class="pattern-add-btn" data-action="ai-accept" data-desc="${escHtml(desc)}" data-catid="${cat.id}" style="font-size:11px;padding:3px 9px;margin-right:4px">Aplicar</button>
-          <button class="cat-btn" data-action="ai-ignore" data-desc="${escHtml(desc)}" style="font-size:11px">Ignorar</button>
-        </td>
-      </tr>
-    `;
-  }).join('');
+  const rows = sorted.map(g => `
+    <tr>
+      <td style="font-size:12px" title="${escHtml(g.ejemplo)}">${escHtml(g.descripcion)}</td>
+      <td class="text-right"><span class="badge" style="background:var(--neutral-bg);color:var(--neutral)">${g.count}×</span></td>
+      <td class="amount-negative text-right">${formatCurrency(g.total)}</td>
+      <td class="text-right" style="white-space:nowrap">
+        <button class="pattern-add-btn" data-action="quick-pattern" data-desc="${escHtml(g.descripcion)}" style="font-size:11px;padding:3px 9px">+ Patrón</button>
+      </td>
+    </tr>
+  `).join('');
 
   return `
-    <div class="ai-panel" style="margin-bottom:24px">
-      <div class="ai-panel-header">
-        <span class="section-title" style="font-size:14px">Categorizador inteligente</span>
-        ${validSuggestions.length > 0
-          ? `<span class="badge" style="background:var(--accent-bg);color:var(--accent);margin-left:8px">${validSuggestions.length} sugerencia${validSuggestions.length !== 1 ? 's' : ''}</span>`
-          : ''}
-        <div style="flex:1"></div>
-        <button class="cat-btn" id="btnAiRefresh" style="font-size:11px">Actualizar</button>
-      </div>
-      ${validSuggestions.length === 0
-        ? '<p style="font-size:12px;color:var(--text-muted);margin-top:10px">Sin sugerencias. Puede que todos los movimientos ya estén categorizados.</p>'
-        : `<div class="table-container" style="margin-top:12px">
-            <table>
-              <thead>
-                <tr>
-                  <th>Descripción</th>
-                  <th>Sugerencia</th>
-                  <th>Confianza</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>${suggestionRows}</tbody>
-            </table>
-          </div>`
-      }
+    <div class="section-header">
+      <span class="section-title">Sin categorizar</span>
+      <span class="section-subtitle">${groups.size} descripcion${groups.size !== 1 ? 'es' : ''} únicas</span>
+    </div>
+    <div class="table-container" style="margin-bottom:24px">
+      <table>
+        <thead>
+          <tr>
+            <th>Descripción</th>
+            <th class="text-right">Veces</th>
+            <th class="text-right">Total gastado</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
     </div>
   `;
 }
@@ -1587,7 +1541,7 @@ function renderCategorias(): void {
   content.innerHTML = `
     <div class="top-bar"><h1>Categorías</h1></div>
 
-    ${renderAiPanel()}
+    ${renderUncategorizedPanel()}
 
     <div class="card" style="margin-bottom:24px">
       <div class="section-title" style="margin-bottom:12px">Nueva categoría</div>
@@ -1624,63 +1578,71 @@ function renderCategorias(): void {
     document.querySelectorAll('#catColorPicker .cat-color-swatch-btn').forEach(b => b.classList.remove('selected'));
     btn.classList.add('selected');
   });
-  document.getElementById('btnAiActivate')?.addEventListener('click', handleAiInitialize);
-  document.getElementById('btnAiRefresh')?.addEventListener('click', handleAiSuggest);
 }
 
-async function handleAiInitialize(): Promise<void> {
-  aiStatus = { ...aiStatus, loading: true, error: null };
-  renderCategorias();
-  const result = await api().aiInitialize();
-  aiStatus = await api().aiGetStatus();
-  if (!result.success) {
-    showToast(`Error al cargar modelo: ${result.error}`, 'error');
-    renderCategorias();
+function handleQuickPattern(desc: string): void {
+  if (categories.length === 0) {
+    showToast('Creá al menos una categoría primero', 'error');
     return;
   }
-  await handleAiSuggest();
-}
+  // Pre-fill the pattern input of the first category's add-pattern row, or show a mini modal
+  const existing = document.querySelector('.modal-overlay');
+  if (existing) return;
 
-async function handleAiSuggest(): Promise<void> {
-  if (!aiStatus.ready) return;
-  const EXPENSE_TYPES = new Set(['compra_debito', 'compra_exterior', 'debito_automatico', 'egreso_transferencia', 'pago_tarjeta', 'impuesto', 'extraccion', 'otro']);
-  const movementsToCheck = statements.flatMap(s =>
-    s.movements.filter(m =>
-      !m.customCategory &&
-      m.importe < 0 &&
-      EXPENSE_TYPES.has(m.tipo)
-    )
-  );
-  if (movementsToCheck.length === 0) {
-    aiSuggestions = new Map();
+  const catOptions = categories.map(c =>
+    `<option value="${escHtml(c.id)}">${escHtml(c.name)}</option>`
+  ).join('');
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal" style="width:420px">
+      <div class="modal-header">
+        <h2>Agregar patrón</h2>
+        <button class="modal-close" id="qpClose">×</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <label class="buscar-label" style="display:block;margin-bottom:6px">Patrón</label>
+          <input class="filter-input" id="qpPattern" type="text" value="${escHtml(desc)}" style="width:100%" />
+          <p style="font-size:11px;color:var(--text-muted);margin-top:5px">Podés editarlo antes de guardar. Se usa como regex (case-insensitive).</p>
+        </div>
+        <div>
+          <label class="buscar-label" style="display:block;margin-bottom:6px">Categoría</label>
+          <select class="filter-select" id="qpCategory" style="width:100%">${catOptions}</select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="cat-btn" id="qpCancel">Cancelar</button>
+        <button class="pattern-add-btn" id="qpConfirm" style="padding:7px 16px">Agregar patrón</button>
+      </div>
+    </div>
+  `;
+
+  const close = () => overlay.remove();
+  overlay.querySelector('#qpClose')!.addEventListener('click', close);
+  overlay.querySelector('#qpCancel')!.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+  overlay.querySelector('#qpConfirm')!.addEventListener('click', async () => {
+    const pattern = (overlay.querySelector('#qpPattern') as HTMLInputElement).value.trim();
+    const catId = (overlay.querySelector('#qpCategory') as HTMLSelectElement).value;
+    if (!pattern) { showToast('Ingresá un patrón', 'error'); return; }
+    const cat = categories.find(c => c.id === catId);
+    if (!cat) return;
+    if (!cat.patterns.includes(pattern)) {
+      cat.patterns.push(pattern);
+      await reapplyAndSave();
+      showToast(`Patrón "${pattern}" agregado a "${cat.name}"`, 'success');
+    } else {
+      showToast('Ese patrón ya existe en la categoría', 'error');
+    }
+    close();
     renderCategorias();
-    return;
-  }
-  const result = await api().aiSuggestCategories(
-    movementsToCheck.map(m => ({ descripcion: m.descripcion, tipo: m.tipo })),
-    categories.map(c => ({ id: c.id, name: c.name, patterns: c.patterns }))
-  );
-  if (result.success && result.suggestions) {
-    const sug = result.suggestions as AiSuggestion[];
-    aiSuggestions = new Map(sug.map(s => [s.descripcion, { categoryId: s.categoryId, score: s.score }]));
-  }
-  renderCategorias();
-}
+  });
 
-async function handleAcceptSuggestion(descripcion: string, categoryId: string): Promise<void> {
-  const cat = categories.find(c => c.id === categoryId);
-  if (!cat) return;
-  // Extract clean merchant name from description for use as pattern
-  const m1 = descripcion.match(/tarjeta de d[eé]bito\s+(.+?)\s*[-–]\s*tarj/i);
-  const m2 = descripcion.match(/^compra (?:en|con|a)\s+(.+)/i);
-  const pattern = m1 ? m1[1].trim() : m2 ? m2[1].trim() : descripcion.trim();
-  if (!cat.patterns.includes(pattern)) {
-    cat.patterns.push(pattern);
-    await reapplyAndSave();
-    showToast(`Patrón "${pattern}" agregado a "${cat.name}"`, 'success');
-  }
-  aiSuggestions.delete(descripcion);
-  renderCategorias();
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => (overlay.querySelector('#qpPattern') as HTMLInputElement).select());
 }
 
 function handleCategoriasClick(e: Event): void {
@@ -1698,13 +1660,8 @@ function handleCategoriasClick(e: Event): void {
     removePattern(catId, parseInt(btn.dataset.idx!));
   } else if (action === 'save-budget') {
     saveBudget(catId);
-  } else if (action === 'ai-accept') {
-    const desc = btn.dataset.desc!;
-    handleAcceptSuggestion(desc, catId);
-  } else if (action === 'ai-ignore') {
-    const desc = btn.dataset.desc!;
-    aiSuggestions.delete(desc);
-    renderCategorias();
+  } else if (action === 'quick-pattern') {
+    handleQuickPattern(btn.dataset.desc!);
   }
 }
 

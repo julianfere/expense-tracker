@@ -100,19 +100,6 @@ export interface FixedExpense {
   activo: boolean;
 }
 
-export interface AiSuggestion {
-  descripcion: string;
-  categoryId: string;
-  score: number;
-}
-
-export interface AiStatus {
-  ready: boolean;
-  loading: boolean;
-  error: string | null;
-  modelCached: boolean;
-}
-
 export interface ElectronAPI {
   openPdfDialog(): Promise<string[] | null>;
   parsePdf(filePath: string): Promise<{ success: boolean; data?: ParsedStatement; error?: string }>;
@@ -125,11 +112,4 @@ export interface ElectronAPI {
   windowMinimize(): Promise<void>;
   windowMaximize(): Promise<void>;
   windowClose(): Promise<void>;
-  aiGetStatus(): Promise<AiStatus>;
-  aiInitialize(): Promise<{ success: boolean; error?: string }>;
-  aiSuggestCategories(
-    movements: Array<{ descripcion: string; tipo: string }>,
-    categories: Array<{ id: string; name: string; patterns: string[] }>
-  ): Promise<{ success: boolean; suggestions?: AiSuggestion[]; error?: string }>;
-  onAiProgress(callback: (status: string, progress: number) => void): void;
 }
