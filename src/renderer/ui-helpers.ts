@@ -63,6 +63,51 @@ export function showConfirmModal(title: string, message: string, confirmLabel: s
   });
 }
 
+export function showBankSelectModal(
+  banks: { id: string; name: string }[],
+): Promise<string | null> {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="modal">
+        <div class="modal-header">
+          <h2>Seleccionar banco</h2>
+          <button class="modal-close" id="bankModalClose">×</button>
+        </div>
+        <div class="modal-body">
+          <p style="margin:0 0 14px;line-height:1.6">
+            No se pudo detectar el banco automáticamente.<br>
+            Seleccioná el formato del resumen:
+          </p>
+          <div class="bank-list" style="display:flex;flex-direction:column;gap:8px">
+            ${banks.map(b => `
+              <button class="cat-btn bank-option" data-bank-id="${escHtml(b.id)}"
+                style="text-align:left;padding:10px 14px;font-size:14px">
+                ${escHtml(b.name)}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="cat-btn" id="bankModalCancel">Cancelar</button>
+        </div>
+      </div>
+    `;
+
+    const close = (result: string | null) => { overlay.remove(); resolve(result); };
+
+    overlay.querySelectorAll('.bank-option').forEach(btn => {
+      btn.addEventListener('click', () => close((btn as HTMLElement).dataset.bankId ?? null));
+    });
+    overlay.querySelector('#bankModalCancel')!.addEventListener('click', () => close(null));
+    overlay.querySelector('#bankModalClose')!.addEventListener('click', () => close(null));
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(null); });
+
+    document.body.appendChild(overlay);
+  });
+}
+
 export function showErrorModal(title: string, bodyHtml: string): Promise<void> {
   return new Promise(resolve => {
     const overlay = document.createElement('div');

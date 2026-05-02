@@ -4,8 +4,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openPdfDialog: (): Promise<string[] | null> =>
     ipcRenderer.invoke('open-pdf-dialog'),
 
-  parsePdf: (filePath: string): Promise<{ success: boolean; data?: unknown; error?: string }> =>
-    ipcRenderer.invoke('parse-pdf', filePath),
+  parsePdf: (
+    filePath: string,
+    bankId?: string,
+  ): Promise<{
+    success: boolean;
+    data?: unknown;
+    error?: string;
+    bankId?: string;
+    needsManualSelection?: boolean;
+    availableBanks?: { id: string; name: string }[];
+  }> => ipcRenderer.invoke('parse-pdf', filePath, bankId),
 
   saveStatements: (data: unknown): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('save-statements', data),

@@ -18,7 +18,7 @@ import {
 const parseDateSortKey = _parseDateSortKey;
 
 import {
-  showLoading, showToast, showConfirmModal, showErrorModal,
+  showLoading, showToast, showConfirmModal, showErrorModal, showBankSelectModal,
 } from './ui-helpers.js';
 
 const api = (): ElectronAPI => (window as unknown as { electronAPI: ElectronAPI }).electronAPI;
@@ -67,11 +67,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     api().loadFixedExpenses(),
   ]);
 
-  // Re-apply categories silently in case patterns changed between sessions
-  statements = statements.map(s => ({
-    ...s,
-    movements: applyCategories(s.movements, categories),
-  }));
+  // Re-apply categories silently in case patterns changed between sessions.
+  // Also backfill bankId/bankName for statements saved before the adapter pattern.
+  statements = statements.map(s => {
+    const legacy = s as Partial<ParsedStatement>;
+    return {
+      ...s,
+      bankId: legacy.bankId ?? 'santander',
+      bankName: legacy.bankName ?? 'Santander Argentina',
+      movements: applyCategories(s.movements, categories),
+    };
+  });
 
 
   renderSidebar();
@@ -232,7 +238,19 @@ async function loadPdf(): Promise<void> {
 
   try {
     for (const filePath of filePaths) {
-      const result = await api().parsePdf(filePath);
+      let result = await api().parsePdf(filePath);
+
+      if (result.needsManualSelection) {
+        showLoading(false);
+        const bankId = await showBankSelectModal(result.availableBanks ?? []);
+        showLoading(true);
+        if (!bankId) {
+          errors++;
+          continue;
+        }
+        result = await api().parsePdf(filePath, bankId);
+      }
+
       if (!result.success || !result.data) {
         errors++;
         console.error(`Error en ${filePath}: ${result.error}`);
@@ -250,7 +268,7 @@ async function loadPdf(): Promise<void> {
           <p style="margin-bottom:12px">No se pudo extraer el período del archivo:</p>
           <code style="font-size:12px;color:var(--text-muted);word-break:break-all">${escHtml(filePath)}</code>
           <ul style="margin-top:14px;padding-left:18px">
-            <li>Verificá que sea un resumen de cuenta de <strong>Santander Argentina</strong></li>
+            <li>Verificá que sea un resumen de cuenta compatible</li>
             <li>El PDF no debe estar protegido con contraseña</li>
             <li>Si el archivo está corrupto, descargalo nuevamente desde el homebanking</li>
             <li>No se soportan resúmenes de tarjeta de crédito por separado</li>
@@ -268,12 +286,14 @@ async function loadPdf(): Promise<void> {
         showToast(`${stmt.period.label}: saldos en cero, puede haber error de lectura`, 'error');
       }
 
-      const exists = statements.findIndex(s => s.period.label === stmt.period.label);
+      const exists = statements.findIndex(
+        s => s.bankId === stmt.bankId && s.period.label === stmt.period.label,
+      );
       if (exists >= 0) {
         showLoading(false);
         const confirmed = await showConfirmModal(
           'Resumen duplicado',
-          `Ya existe el resumen de <strong>${escHtml(stmt.period.label)}</strong>.<br>¿Querés reemplazarlo?`,
+          `Ya existe el resumen de <strong>${escHtml(stmt.period.label)}</strong> de <strong>${escHtml(stmt.bankName)}</strong>.<br>¿Querés reemplazarlo?`,
           'Reemplazar',
           'Cancelar'
         );
@@ -292,11 +312,16 @@ async function loadPdf(): Promise<void> {
       return;
     }
 
-    statements.sort((a, b) => comparePeriods(b.period, a.period));
+    statements.sort((a, b) => {
+      const bankCmp = (a.bankName ?? '').localeCompare(b.bankName ?? '');
+      if (bankCmp !== 0) return bankCmp;
+      return comparePeriods(b.period, a.period);
+    });
     await api().saveStatements(statements);
     renderSidebar();
 
-    const newIdx = lastLabel ? statements.findIndex(s => s.period.label === lastLabel) : 0;
+    const lastStmt = lastLabel ? statements.find(s => s.period.label === lastLabel) : null;
+    const newIdx = lastStmt ? statements.indexOf(lastStmt) : 0;
     selectStatement(newIdx >= 0 ? newIdx : 0);
 
     if (errors > 0) {
@@ -327,8 +352,8 @@ const MONTH_SHORT: Record<string, string> = {
   'Septiembre': 'Sep', 'Octubre': 'Oct', 'Noviembre': 'Nov', 'Diciembre': 'Dic',
 };
 
-// Track which year groups are collapsed (persists across re-renders)
-const collapsedYears = new Set<string>();
+// Keys: "bankId" for collapsed banks, "bankId::year" for collapsed years
+const collapsedGroups = new Set<string>();
 
 function renderSidebar(): void {
   const list = document.getElementById('statementList')!;
@@ -339,65 +364,88 @@ function renderSidebar(): void {
     return;
   }
 
-  // Group by year
-  const byYear: Record<string, { stmt: ParsedStatement; idx: number }[]> = {};
+  // Group by bank → year → statements
+  const byBank: Record<string, { bankName: string; byYear: Record<string, { stmt: ParsedStatement; idx: number }[]> }> = {};
   statements.forEach((stmt, idx) => {
-    // Extract year from period label e.g. "Marzo 2026" → "2026"
+    const bankId = stmt.bankId ?? 'desconocido';
+    const bankName = stmt.bankName ?? bankId;
     const parts = stmt.period.label.split(' ');
     const year = parts[parts.length - 1] ?? 'Sin año';
-    if (!byYear[year]) byYear[year] = [];
-    byYear[year].push({ stmt, idx });
+
+    if (!byBank[bankId]) byBank[bankId] = { bankName, byYear: {} };
+    if (!byBank[bankId].byYear[year]) byBank[bankId].byYear[year] = [];
+    byBank[bankId].byYear[year].push({ stmt, idx });
   });
 
-  const years = Object.keys(byYear).sort((a, b) => parseInt(b) - parseInt(a));
+  const multipleBanks = Object.keys(byBank).length > 1;
 
-  for (const year of years) {
-    const items = byYear[year];
-    const isCollapsed = collapsedYears.has(year);
-    const hasActive = items.some(({ idx }) => idx === currentIdx);
+  for (const [bankId, { bankName, byYear }] of Object.entries(byBank)) {
+    const bankCollapsed = collapsedGroups.has(bankId);
+    const bankHasActive = Object.values(byYear).flat().some(({ idx }) => idx === currentIdx);
 
-    // Year group header
-    const yearLi = document.createElement('li');
-    yearLi.className = 'stmt-year-group';
-    yearLi.innerHTML = `
-      <span class="stmt-year-label">${year}</span>
-      <span class="stmt-year-arrow">${isCollapsed ? '›' : '›'}</span>
-    `;
-    yearLi.dataset.year = year;
-    yearLi.classList.toggle('collapsed', isCollapsed);
-    yearLi.classList.toggle('has-active', hasActive && isCollapsed);
-    yearLi.addEventListener('click', () => {
-      if (collapsedYears.has(year)) collapsedYears.delete(year);
-      else collapsedYears.add(year);
-      renderSidebar();
-    });
-    list.appendChild(yearLi);
-
-    if (isCollapsed) continue;
-
-    // Month items under this year
-    for (const { stmt, idx } of items) {
-      const parts = stmt.period.label.split(' ');
-      const monthFull = parts[0] ?? '';
-      const monthShort = MONTH_SHORT[monthFull] ?? monthFull;
-
-      const li = document.createElement('li');
-      li.className = 'statement-item' + (idx === currentIdx ? ' active' : '');
-      li.dataset.idx = String(idx);
-      li.innerHTML = `
-        <span class="stmt-dot"></span>
-        <span class="stmt-label">${escHtml(monthShort)}</span>
-        <button class="stmt-delete" data-idx="${idx}" title="Eliminar">×</button>
+    // Bank header — only render when there are multiple banks
+    if (multipleBanks) {
+      const bankLi = document.createElement('li');
+      bankLi.className = 'stmt-bank-group' + (bankCollapsed ? ' collapsed' : '') + (bankHasActive && bankCollapsed ? ' has-active' : '');
+      bankLi.innerHTML = `
+        <span class="stmt-bank-label">${escHtml(bankName)}</span>
+        <span class="stmt-year-arrow">›</span>
       `;
-      li.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).classList.contains('stmt-delete')) return;
-        selectStatement(idx);
+      bankLi.addEventListener('click', () => {
+        if (collapsedGroups.has(bankId)) collapsedGroups.delete(bankId);
+        else collapsedGroups.add(bankId);
+        renderSidebar();
       });
-      li.querySelector('.stmt-delete')!.addEventListener('click', (e) => {
-        e.stopPropagation();
-        deleteStatement(idx);
+      list.appendChild(bankLi);
+      if (bankCollapsed) continue;
+    }
+
+    const years = Object.keys(byYear).sort((a, b) => parseInt(b) - parseInt(a));
+
+    for (const year of years) {
+      const items = byYear[year];
+      const yearKey = `${bankId}::${year}`;
+      const yearCollapsed = collapsedGroups.has(yearKey);
+      const yearHasActive = items.some(({ idx }) => idx === currentIdx);
+
+      const yearLi = document.createElement('li');
+      yearLi.className = 'stmt-year-group' + (multipleBanks ? ' indented' : '') + (yearCollapsed ? ' collapsed' : '') + (yearHasActive && yearCollapsed ? ' has-active' : '');
+      yearLi.innerHTML = `
+        <span class="stmt-year-label">${year}</span>
+        <span class="stmt-year-arrow">›</span>
+      `;
+      yearLi.addEventListener('click', () => {
+        if (collapsedGroups.has(yearKey)) collapsedGroups.delete(yearKey);
+        else collapsedGroups.add(yearKey);
+        renderSidebar();
       });
-      list.appendChild(li);
+      list.appendChild(yearLi);
+
+      if (yearCollapsed) continue;
+
+      for (const { stmt, idx } of items) {
+        const parts = stmt.period.label.split(' ');
+        const monthFull = parts[0] ?? '';
+        const monthShort = MONTH_SHORT[monthFull] ?? monthFull;
+
+        const li = document.createElement('li');
+        li.className = 'statement-item' + (multipleBanks ? ' indented-2' : '') + (idx === currentIdx ? ' active' : '');
+        li.dataset.idx = String(idx);
+        li.innerHTML = `
+          <span class="stmt-dot"></span>
+          <span class="stmt-label">${escHtml(monthShort)}</span>
+          <button class="stmt-delete" data-idx="${idx}" title="Eliminar">×</button>
+        `;
+        li.addEventListener('click', (e) => {
+          if ((e.target as HTMLElement).classList.contains('stmt-delete')) return;
+          selectStatement(idx);
+        });
+        li.querySelector('.stmt-delete')!.addEventListener('click', (e) => {
+          e.stopPropagation();
+          deleteStatement(idx);
+        });
+        list.appendChild(li);
+      }
     }
   }
 }

@@ -62,6 +62,8 @@ export interface CreditCard {
 }
 
 export interface ParsedStatement {
+  bankId: string;
+  bankName: string;
   period: Period;
   saldo: Saldo;
   categoryTotals: CategoryTotals;
@@ -102,7 +104,17 @@ export interface FixedExpense {
 
 export interface ElectronAPI {
   openPdfDialog(): Promise<string[] | null>;
-  parsePdf(filePath: string): Promise<{ success: boolean; data?: ParsedStatement; error?: string }>;
+  parsePdf(
+    filePath: string,
+    bankId?: string,
+  ): Promise<{
+    success: boolean;
+    data?: ParsedStatement;
+    error?: string;
+    bankId?: string;
+    needsManualSelection?: boolean;
+    availableBanks?: { id: string; name: string }[];
+  }>;
   saveStatements(data: ParsedStatement[]): Promise<{ success: boolean; error?: string }>;
   loadStatements(): Promise<ParsedStatement[]>;
   loadCategories(): Promise<CustomCategory[]>;

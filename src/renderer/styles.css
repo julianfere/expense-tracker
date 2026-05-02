@@ -339,6 +339,43 @@ body {
   text-align: center;
 }
 
+/* Bank group header */
+.stmt-bank-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px 5px;
+  margin-top: 10px;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background 0.15s;
+  list-style: none;
+}
+
+.stmt-bank-group:first-child { margin-top: 0; }
+
+.stmt-bank-group:hover { background: var(--sidebar-hover); }
+
+.stmt-bank-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--accent);
+}
+
+.stmt-bank-group.collapsed .stmt-year-arrow {
+  transform: rotate(0deg);
+}
+
+.stmt-bank-group.has-active .stmt-bank-label {
+  opacity: 1;
+}
+
+/* Indentation for year/month under a bank header */
+.stmt-year-group.indented { padding-left: 18px; }
+.statement-item.indented-2 { padding-left: 30px; }
+
 /* Year group header */
 .stmt-year-group {
   display: flex;

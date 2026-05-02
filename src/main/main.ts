@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { parsePDF } from './parser';
+import { detectAdapter, getAdapters, getAdapterById } from './parsers';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -63,15 +63,30 @@ ipcMain.handle('open-pdf-dialog', async () => {
   return result.filePaths;
 });
 
-ipcMain.handle('parse-pdf', async (_event, filePath: string) => {
+ipcMain.handle('parse-pdf', async (_event, filePath: string, bankId?: string) => {
   try {
     const buffer = fs.readFileSync(filePath);
-    const result = await parsePDF(buffer);
-    // Write debug dump to userData for inspection
+
+    let adapter = bankId ? getAdapterById(bankId) : undefined;
+
+    if (!adapter) {
+      const detected = await detectAdapter(buffer);
+      if (!detected) {
+        return {
+          success: false,
+          needsManualSelection: true,
+          availableBanks: getAdapters().map(a => ({ id: a.id, name: a.name })),
+        };
+      }
+      adapter = detected.adapter;
+    }
+
+    const result = await adapter.parse(buffer);
+    const data = { ...result, bankId: adapter.id, bankName: adapter.name };
     const debugPath = path.join(app.getPath('userData'), 'debug_parse.json');
-    fs.writeFileSync(debugPath, JSON.stringify(result, null, 2), 'utf8');
+    fs.writeFileSync(debugPath, JSON.stringify(data, null, 2), 'utf8');
     console.log('Debug dump written to:', debugPath);
-    return { success: true, data: result };
+    return { success: true, data, bankId: adapter.id };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('parse-pdf error:', message);
